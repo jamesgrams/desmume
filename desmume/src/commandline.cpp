@@ -27,9 +27,9 @@
 #include "slot2.h"
 #include "NDSSystem.h"
 #include "utils/datetime.h"
+#include "path.h"
 #include "utils/xstring.h"
 #include <compat/getopt.h>
-#include "path.h"
 //#include "frontend/modules/mGetOpt.h" //to test with this, make sure global `optind` is initialized to 1
 
 #define printerror(...) fprintf(stderr, __VA_ARGS__)
@@ -81,10 +81,11 @@ CommandLine::CommandLine()
 , disable_sound(0)
 , disable_limiter(0)
 , windowed_fullscreen(0)
+, frameskip(0)
+, horizontal(0)
+, scale(1.0)
 , _rtc_day(-1)
 , _rtc_hour(-1)
-, _save_dir(0)
-, _screenshot_dir(0)
 {
 }
 
@@ -125,12 +126,15 @@ static const char* help_string = \
 " --windowed-fullscreen" ENDL
 "                            Launches in windowed fullscreen (same as alt+enter)" ENDL
 #else
+" --scale N                  scale factor for window; default 1.0" ENDL
+" --horizontal               display touch screen to the right; default OFF" ENDL
 " --nojoy                    Disables joystick support" ENDL
 #endif
 " --disable-sound            Disables the sound output" ENDL
 " --disable-limiter          Disables the 60fps limiter" ENDL
 " --rtc-day D                Override RTC day, 0=Sunday, 6=Saturday" ENDL
 " --rtc-hour H               Override RTC hour, 0=midnight, 23=an hour before" ENDL
+" --frameskip N              Set frameskip to N; default 0" ENDL
 ENDL
 "Arguments affecting overall emulation parameters (`sync settings`): " ENDL
 #ifdef HAVE_JIT
@@ -185,12 +189,11 @@ ENDL
 " --arm7gdb PORTNUM          Enable the ARM7 GDB stub on the given port" ENDL
 ENDL
 #endif
+" --save-dir DIR             Store battery saves in DIR" ENDL
+" --screenshot-dir DIR       Store screenshots in DIR" ENDL
 "Utility commands which occur in place of emulation:" ENDL
 " --advanscene-import PATH   Import advanscene, dump .ddb, and exit" ENDL
 ENDL
-"Arguments for directories" ENDL
-" --save-dir DIR          The directory to save the game into" ENDL
-" --screenshot-dir DIR    The directory to save the screenshots into" ENDL
 "These arguments may be reorganized/renamed in the future." ENDL ENDL
 ;
 
@@ -201,6 +204,8 @@ ENDL
 #define OPT_3D_RENDER 3
 #define OPT_3D_TEXTURE_UPSCALE 81
 #define OPT_GPU_RESOLUTION_MULTIPLIER 82
+#define OPT_FRAMESKIP 83
+#define OPT_SCALE 84
 #define OPT_JIT_SIZE 100
 
 #define OPT_CONSOLE_TYPE 200
@@ -233,12 +238,14 @@ ENDL
 #define OPT_RTC_HOUR 801
 
 #define OPT_ADVANSCENE 900
-
-#define OPT_SAVEDIR 1000
-#define OPT_SCREENSHOTDIR 1001
+#define OPT_SAVE_DIR 1000
+#define OPT_SCREENSHOT_DIR 1001
 
 bool CommandLine::parse(int argc,char **argv)
 {
+	//closest thing to a portable main() we have, I guess.
+	srand((unsigned)time(nullptr));
+
 	std::string _render3d;
 
 	int opt_help = 0;
@@ -264,7 +271,10 @@ bool CommandLine::parse(int argc,char **argv)
 				{ "windowed-fullscreen", no_argument, &windowed_fullscreen, 1 },
 			#else
 				{ "nojoy", no_argument, &_commandline_linux_nojoy, 1},
+				{ "horizontal", no_argument, &horizontal, 1},
+				{ "scale", required_argument, NULL, OPT_SCALE},
 			#endif
+			{ "frameskip", required_argument, NULL, OPT_FRAMESKIP},
 			{ "disable-sound", no_argument, &disable_sound, 1},
 			{ "disable-limiter", no_argument, &disable_limiter, 1},
 			{ "rtc-day", required_argument, NULL, OPT_RTC_DAY},
@@ -322,11 +332,9 @@ bool CommandLine::parse(int argc,char **argv)
 
 			//utilities
 			{ "advanscene-import", required_argument, NULL, OPT_ADVANSCENE},
-
-			//directories
-			{ "save-dir", required_argument, NULL, OPT_SAVEDIR },
-			{ "screenshot-dir", required_argument, NULL, OPT_SCREENSHOTDIR },
-
+			{ "save-dir", required_argument, NULL, OPT_SAVE_DIR },
+			{ "screenshot-dir", required_argument, NULL, OPT_SCREENSHOT_DIR },
+				
 			{0,0,0,0}
 		};
 
@@ -345,6 +353,8 @@ bool CommandLine::parse(int argc,char **argv)
 		case OPT_3D_RENDER: _render3d = optarg; break;
 		case OPT_3D_TEXTURE_UPSCALE: texture_upscale = atoi(optarg); break;
 		case OPT_GPU_RESOLUTION_MULTIPLIER: gpu_resolution_multiplier = atoi(optarg); break;
+		case OPT_SCALE: scale = atof(optarg); break;
+		case OPT_FRAMESKIP: frameskip = atoi(optarg); break;
 
 		//RTC settings
 		case OPT_RTC_DAY: _rtc_day = atoi(optarg); break;
@@ -388,11 +398,13 @@ bool CommandLine::parse(int argc,char **argv)
 
 		//utilities
 		case OPT_ADVANSCENE: CommonSettings.run_advanscene_import = optarg; break;
+        case OPT_SAVE_DIR:
+        case OPT_SCREENSHOT_DIR:
+            if (!*optarg || strlen(optarg) >= MAX_PATH - 1)
+                return false;
+            (c == OPT_SAVE_DIR ? path.launchSaveDir : path.launchScreenshotDir) = optarg;
+            break;
 		case OPT_LANGUAGE: language = atoi(optarg); break;
-
-		//directories
-		case OPT_SAVEDIR: save_dir = optarg; break;
-		case OPT_SCREENSHOTDIR: screenshot_dir = optarg; break;
 		}
 	} //arg parsing loop
 
@@ -589,14 +601,6 @@ void CommandLine::process_movieCommands()
 
 void CommandLine::process_addonCommands()
 {
-	if( save_dir != "" ) {
-		path.setpath( path.BATTERY, save_dir );
-		path.customSaveDir = true;
-	}
-	if( screenshot_dir != "" ) {
-		path.setpath( path.SCREENSHOTS, screenshot_dir );
-		path.customScreenshotDir = true;
-	}
 	if (cflash_image != "")
 	{
 		CFlash_Mode = ADDON_CFLASH_MODE_File;

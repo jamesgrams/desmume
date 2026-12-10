@@ -1,6 +1,6 @@
 /*	
 	Copyright (C) 2006 yopyop
-	Copyright (C) 2008-2019 DeSmuME team
+	Copyright (C) 2008-2022 DeSmuME team
 
 	This file is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -46,7 +46,7 @@
 #include "driver.h"
 #include "emufile.h"
 #include "matrix.h"
-#include "GPU.h"
+#include "GPU_Operations.h"
 #include "MMU.h"
 #include "render3D.h"
 #include "mem.h"
@@ -286,11 +286,12 @@ static float normalTable[1024];
 static CACHE_ALIGN FragmentColor _gfx3d_savestateBuffer[GPU_FRAMEBUFFER_NATIVE_WIDTH * GPU_FRAMEBUFFER_NATIVE_HEIGHT];
 
 // Matrix stack handling
-//TODO: decouple stack pointers from matrix stack type
-CACHE_ALIGN MatrixStack<MATRIXMODE_PROJECTION> mtxStackProjection;
-CACHE_ALIGN MatrixStack<MATRIXMODE_POSITION> mtxStackPosition;
-CACHE_ALIGN MatrixStack<MATRIXMODE_POSITION_VECTOR> mtxStackPositionVector;
-CACHE_ALIGN MatrixStack<MATRIXMODE_TEXTURE> mtxStackTexture;
+CACHE_ALIGN NDSMatrixStack1  mtxStackProjection;
+CACHE_ALIGN NDSMatrixStack32 mtxStackPosition;
+CACHE_ALIGN NDSMatrixStack32 mtxStackPositionVector;
+CACHE_ALIGN NDSMatrixStack1  mtxStackTexture;
+
+u32 mtxStackIndex[4];
 
 static CACHE_ALIGN s32 mtxCurrent[4][16];
 static CACHE_ALIGN s32 mtxTemporal[16];
@@ -323,7 +324,7 @@ static u32 clCmd = 0;
 static u32 clInd = 0;
 
 static u32 clInd2 = 0;
-BOOL isSwapBuffers = FALSE;
+u32 isSwapBuffers = FALSE;
 
 static u32 BTind = 0;
 static u32 PTind = 0;
@@ -417,7 +418,7 @@ static void makeTables()
 		
 		// Is GBATEK actually correct here? Let's try using a simplified formula and see if it's
 		// more accurate.
-		dsDepthExtend_15bit_to_24bit[i] = LE_TO_LOCAL_32( (i*0x0200) + 0x01FF );
+		dsDepthExtend_15bit_to_24bit[i] = (i * 0x0200) + 0x01FF;
 	}
 
 	for (size_t i = 0; i < 65536; i++)
@@ -538,7 +539,7 @@ void gfx3d_init()
 	// in this case.
 	if (polylists == NULL)
 	{
-		polylists = (POLYLIST *)malloc(sizeof(POLYLIST)*2);
+		polylists = (POLYLIST *)malloc_alignedPage(sizeof(POLYLIST) * 2);
 		polylist = &polylists[0];
 	}
 	
@@ -565,7 +566,7 @@ void gfx3d_deinit()
 {
 	Render3D_DeInit();
 	
-	free(polylists);
+	free_aligned(polylists);
 	polylists = NULL;
 	polylist = NULL;
 	
@@ -632,11 +633,16 @@ void gfx3d_reset()
 	MatrixInit(mtxCurrent[MATRIXMODE_POSITION_VECTOR]);
 	MatrixInit(mtxCurrent[MATRIXMODE_TEXTURE]);
 	MatrixInit(mtxTemporal);
-
-	MatrixStackInit(&mtxStackProjection);
-	MatrixStackInit(&mtxStackPosition);
-	MatrixStackInit(&mtxStackPositionVector);
-	MatrixStackInit(&mtxStackTexture);
+	
+	mtxStackIndex[MATRIXMODE_PROJECTION] = 0;
+	mtxStackIndex[MATRIXMODE_POSITION] = 0;
+	mtxStackIndex[MATRIXMODE_POSITION_VECTOR] = 0;
+	mtxStackIndex[MATRIXMODE_TEXTURE] = 0;
+	
+	MatrixInit(mtxStackProjection[0]);
+	for (size_t i = 0; i < NDSMATRIXSTACK_COUNT(MATRIXMODE_POSITION);        i++) { MatrixInit(mtxStackPosition[i]);       }
+	for (size_t i = 0; i < NDSMATRIXSTACK_COUNT(MATRIXMODE_POSITION_VECTOR); i++) { MatrixInit(mtxStackPositionVector[i]); }
+	MatrixInit(mtxStackTexture[0]);
 
 	clCmd = 0;
 	clInd = 0;
@@ -982,7 +988,7 @@ static void gfx3d_glLightDirection_cache(const size_t index)
 	MatrixMultVec3x3(mtxCurrent[MATRIXMODE_POSITION_VECTOR], cacheLightDirection[index]);
 
 	//Calculate the half angle vector
-	s32 lineOfSight[4] = {0, 0, (-1)<<12, 0};
+	s32 lineOfSight[4] = {0, 0, (s32)0xFFFFF000, 0};
 	for (size_t i = 0; i < 4; i++)
 	{
 		cacheHalfVector[index][i] = ((cacheLightDirection[index][i] + lineOfSight[i]));
@@ -1028,9 +1034,9 @@ static void gfx3d_glPushMatrix()
 	{
 		if (mode == MATRIXMODE_PROJECTION)
 		{
-			MatrixCopy(mtxStackProjection.matrix[0], mtxCurrent[mode]);
+			MatrixCopy(mtxStackProjection[0], mtxCurrent[mode]);
 			
-			u32 &index = mtxStackProjection.position;
+			u32 &index = mtxStackIndex[MATRIXMODE_PROJECTION];
 			if (index == 1) MMU_new.gxstat.se = 1;
 			index += 1;
 			index &= 1;
@@ -1039,9 +1045,9 @@ static void gfx3d_glPushMatrix()
 		}
 		else
 		{
-			MatrixCopy(mtxStackTexture.matrix[0], mtxCurrent[mode]);
+			MatrixCopy(mtxStackTexture[0], mtxCurrent[mode]);
 			
-			u32 &index = mtxStackTexture.position;
+			u32 &index = mtxStackIndex[MATRIXMODE_TEXTURE];
 			if (index == 1) MMU_new.gxstat.se = 1; //unknown if this applies to the texture matrix
 			index += 1;
 			index &= 1;
@@ -1049,10 +1055,10 @@ static void gfx3d_glPushMatrix()
 	}
 	else
 	{
-		u32 &index = mtxStackPosition.position;
+		u32 &index = mtxStackIndex[MATRIXMODE_POSITION];
 		
-		MatrixCopy(mtxStackPosition.matrix[index & 31], mtxCurrent[MATRIXMODE_POSITION]);
-		MatrixCopy(mtxStackPositionVector.matrix[index & 31], mtxCurrent[MATRIXMODE_POSITION_VECTOR]);
+		MatrixCopy(mtxStackPosition[index & 31], mtxCurrent[MATRIXMODE_POSITION]);
+		MatrixCopy(mtxStackPositionVector[index & 31], mtxCurrent[MATRIXMODE_POSITION_VECTOR]);
 		
 		index += 1;
 		index &= 63;
@@ -1079,31 +1085,31 @@ static void gfx3d_glPopMatrix(u32 v)
 		
 		if (mode == MATRIXMODE_PROJECTION)
 		{
-			u32 &index = mtxStackProjection.position;
+			u32 &index = mtxStackIndex[MATRIXMODE_PROJECTION];
 			index ^= 1;
 			if (index == 1) MMU_new.gxstat.se = 1;
-			MatrixCopy(mtxCurrent[mode], mtxStackProjection.matrix[0]);
+			MatrixCopy(mtxCurrent[mode], mtxStackProjection[0]);
 
 			UpdateProjection();
 		}
 		else
 		{
-			u32 &index = mtxStackTexture.position;
+			u32 &index = mtxStackIndex[MATRIXMODE_TEXTURE];
 			index ^= 1;
 			if (index == 1) MMU_new.gxstat.se = 1; //unknown if this applies to the texture matrix
-			MatrixCopy(mtxCurrent[mode], mtxStackTexture.matrix[0]);
+			MatrixCopy(mtxCurrent[mode], mtxStackTexture[0]);
 		}
 	}
 	else
 	{
-		u32 &index = mtxStackPosition.position;
-			
+		u32 &index = mtxStackIndex[MATRIXMODE_POSITION];
+		
 		index -= v & 63;
 		index &= 63;
 		if (index >= 32) MMU_new.gxstat.se = 1; //(not sure, this might be off by 1)
 		
-		MatrixCopy(mtxCurrent[MATRIXMODE_POSITION], mtxStackPosition.matrix[index & 31]);
-		MatrixCopy(mtxCurrent[MATRIXMODE_POSITION_VECTOR], mtxStackPositionVector.matrix[index & 31]);
+		MatrixCopy(mtxCurrent[MATRIXMODE_POSITION], mtxStackPosition[index & 31]);
+		MatrixCopy(mtxCurrent[MATRIXMODE_POSITION_VECTOR], mtxStackPositionVector[index & 31]);
 	}
 
 	//printf("%d %d %d %d\n",mtxStack[0].position,mtxStack[1].position,mtxStack[2].position,mtxStack[3].position);
@@ -1123,12 +1129,12 @@ static void gfx3d_glStoreMatrix(u32 v)
 		
 		if (mode == MATRIXMODE_PROJECTION)
 		{
-			MatrixCopy(mtxStackProjection.matrix[0], mtxCurrent[MATRIXMODE_PROJECTION]);
+			MatrixCopy(mtxStackProjection[0], mtxCurrent[MATRIXMODE_PROJECTION]);
 			UpdateProjection();
 		}
 		else
 		{
-			MatrixCopy(mtxStackTexture.matrix[0], mtxCurrent[MATRIXMODE_TEXTURE]);
+			MatrixCopy(mtxStackTexture[0], mtxCurrent[MATRIXMODE_TEXTURE]);
 		}
 	}
 	else
@@ -1138,8 +1144,8 @@ static void gfx3d_glStoreMatrix(u32 v)
 		//out of bounds function fully properly, but set errors (not sure, this might be off by 1)
 		if (v >= 31) MMU_new.gxstat.se = 1;
 		
-		MatrixCopy(mtxStackPosition.matrix[v], mtxCurrent[MATRIXMODE_POSITION]);
-		MatrixCopy(mtxStackPositionVector.matrix[v], mtxCurrent[MATRIXMODE_POSITION_VECTOR]);
+		MatrixCopy(mtxStackPosition[v], mtxCurrent[MATRIXMODE_POSITION]);
+		MatrixCopy(mtxStackPositionVector[v], mtxCurrent[MATRIXMODE_POSITION_VECTOR]);
 	}
 
 	//printf("%d %d %d %d\n",mtxStack[0].position,mtxStack[1].position,mtxStack[2].position,mtxStack[3].position);
@@ -1156,12 +1162,12 @@ static void gfx3d_glRestoreMatrix(u32 v)
 		
 		if (mode == MATRIXMODE_PROJECTION)
 		{
-			MatrixCopy(mtxCurrent[MATRIXMODE_PROJECTION], mtxStackProjection.matrix[0]);
+			MatrixCopy(mtxCurrent[MATRIXMODE_PROJECTION], mtxStackProjection[0]);
 			UpdateProjection();
 		}
 		else
 		{
-			MatrixCopy(mtxCurrent[MATRIXMODE_TEXTURE], mtxStackTexture.matrix[0]);
+			MatrixCopy(mtxCurrent[MATRIXMODE_TEXTURE], mtxStackTexture[0]);
 		}
 	}
 	else
@@ -1169,8 +1175,8 @@ static void gfx3d_glRestoreMatrix(u32 v)
 		//out of bounds errors function fully properly, but set errors
 		MMU_new.gxstat.se = (v >= 31) ? 1 : 0; //(not sure, this might be off by 1)
 		
-		MatrixCopy(mtxCurrent[MATRIXMODE_POSITION], mtxStackPosition.matrix[v]);
-		MatrixCopy(mtxCurrent[MATRIXMODE_POSITION_VECTOR], mtxStackPositionVector.matrix[v]);
+		MatrixCopy(mtxCurrent[MATRIXMODE_POSITION], mtxStackPosition[v]);
+		MatrixCopy(mtxCurrent[MATRIXMODE_POSITION_VECTOR], mtxStackPositionVector[v]);
 	}
 
 
@@ -1199,8 +1205,6 @@ static BOOL gfx3d_glLoadMatrix4x4(s32 v)
 
 	GFX_DELAY(19);
 
-	//vector_fix2float<4>(mtxCurrent[mode], 4096.f);
-
 	if (mode == MATRIXMODE_POSITION_VECTOR)
 		MatrixCopy(mtxCurrent[MATRIXMODE_POSITION], mtxCurrent[MATRIXMODE_POSITION_VECTOR]);
 
@@ -1216,8 +1220,6 @@ static BOOL gfx3d_glLoadMatrix4x3(s32 v)
 	if((ML4x3ind & 0x03) == 3) ML4x3ind++;
 	if(ML4x3ind<16) return FALSE;
 	ML4x3ind = 0;
-
-	//vector_fix2float<4>(mtxCurrent[mode], 4096.f);
 
 	//fill in the unusued matrix values
 	mtxCurrent[mode][3] = mtxCurrent[mode][7] = mtxCurrent[mode][11] = 0;
@@ -1240,8 +1242,6 @@ static BOOL gfx3d_glMultMatrix4x4(s32 v)
 	MM4x4ind = 0;
 
 	GFX_DELAY(35);
-
-	//vector_fix2float<4>(mtxTemporal, 4096.f);
 
 	MatrixMultiply(mtxCurrent[mode], mtxTemporal);
 
@@ -1272,8 +1272,6 @@ static BOOL gfx3d_glMultMatrix4x3(s32 v)
 	MM4x3ind = 0;
 
 	GFX_DELAY(31);
-
-	//vector_fix2float<4>(mtxTemporal, 4096.f);
 
 	//fill in the unusued matrix values
 	mtxTemporal[3] = mtxTemporal[7] = mtxTemporal[11] = 0;
@@ -1309,8 +1307,6 @@ static BOOL gfx3d_glMultMatrix3x3(s32 v)
 	MM3x3ind = 0;
 
 	GFX_DELAY(28);
-
-	//vector_fix2float<3>(mtxTemporal, 4096.f);
 
 	//fill in the unusued matrix values
 	mtxTemporal[3] = mtxTemporal[7] = mtxTemporal[11] = 0;
@@ -1796,8 +1792,6 @@ static BOOL gfx3d_glBoxTest(u32 v)
 
 		//DS_ALIGN(16) VERT_POS4f vert = { verts[i].x, verts[i].y, verts[i].z, verts[i].w };
 		
-		//_MatrixMultVec4x4_NoSIMD(mtxCurrent[MATRIXMODE_POSITION], verts[i].coord);
-		//_MatrixMultVec4x4_NoSIMD(mtxCurrent[MATRIXMODE_PROJECTION], verts[i].coord);
 		MatrixMultVec4x4(mtxCurrent[MATRIXMODE_POSITION], verts[i].coord);
 		MatrixMultVec4x4(mtxCurrent[MATRIXMODE_PROJECTION], verts[i].coord);
 	}
@@ -2293,8 +2287,8 @@ void gfx3d_glFlush(u32 v)
 
 static bool gfx3d_ysort_compare(int num1, int num2)
 {
-	const POLY &poly1 = gfx3d.polylist->list[num1];
-	const POLY &poly2 = gfx3d.polylist->list[num2];
+	const POLY &poly1 = *_clippedPolyUnsortedList[num1].poly;
+	const POLY &poly2 = *_clippedPolyUnsortedList[num2].poly;
 	
 	//this may be verified by checking the game create menus in harvest moon island of happiness
 	//also the buttons in the knights in the nightmare frontend depend on this and the perspective division
@@ -2401,8 +2395,10 @@ void gfx3d_GenerateRenderLists(const ClipperMode clippingMode)
 	//find the min and max y values for each poly.
 	//the w-division here is just an approximation to fix the shop in harvest moon island of happiness
 	//also the buttons in the knights in the nightmare frontend depend on this
-	size_t ysortCount = (gfx3d.state.sortmode) ? gfx3d.clippedPolyOpaqueCount : gfx3d.clippedPolyCount;
-	for (size_t i = 0; i < ysortCount; i++)
+	//we process all polys here instead of just the opaque ones (which have been sorted to the beginning of the index list earlier) because
+	//1. otherwise it is basically two passes through the list and will probably run slower than one pass through the list
+	//2. most geometry is opaque which is always sorted anyway
+	for (size_t i = 0; i < gfx3d.clippedPolyCount; i++)
 	{
 		// TODO: Possible divide by zero with the w-coordinate.
 		// Is the vertex being read correctly? Is 0 a valid value for w?
@@ -2414,7 +2410,7 @@ void gfx3d_GenerateRenderLists(const ClipperMode clippingMode)
 		verty = 1.0f-(verty+vertw)/(2*vertw);
 		poly.miny = poly.maxy = verty;
 		
-		for (size_t j = 1; j < poly.type; j++)
+		for (size_t j = 1; j < (size_t)poly.type; j++)
 		{
 			verty = gfx3d.vertList[poly.vertIndexes[j]].y;
 			vertw = (gfx3d.vertList[poly.vertIndexes[j]].w != 0.0f) ? gfx3d.vertList[poly.vertIndexes[j]].w : 0.00000001f;
@@ -2669,19 +2665,19 @@ void gfx3d_glGetMatrix(const int index, float (&dst)[16])
 		switch (MODE)
 		{
 			case MATRIXMODE_PROJECTION:
-				MatrixCopy(dst, mtxStackProjection.matrix[0]);
+				MatrixCopy(dst, mtxStackProjection[0]);
 				break;
 				
 			case MATRIXMODE_POSITION:
-				MatrixCopy(dst, mtxStackPosition.matrix[0]);
+				MatrixCopy(dst, mtxStackPosition[0]);
 				break;
 				
 			case MATRIXMODE_POSITION_VECTOR:
-				MatrixCopy(dst, mtxStackPositionVector.matrix[0]);
+				MatrixCopy(dst, mtxStackPositionVector[0]);
 				break;
 				
 			case MATRIXMODE_TEXTURE:
-				MatrixCopy(dst, mtxStackTexture.matrix[0]);
+				MatrixCopy(dst, mtxStackTexture[0]);
 				break;
 				
 			default:
@@ -2842,7 +2838,7 @@ void gfx3d_PrepareSaveStateBufferWrite()
 		for (size_t l = 0; l < GPU_FRAMEBUFFER_NATIVE_HEIGHT; l++)
 		{
 			const GPUEngineLineInfo &lineInfo = GPU->GetLineInfoAtIndex(l);
-			CopyLineReduceHinted<0xFFFF, false, true, 4>(lineInfo, src, dst);
+			CopyLineReduceHinted<0x3FFF, false, true, 4>(lineInfo, src, dst);
 			src += lineInfo.pixelCount;
 			dst += GPU_FRAMEBUFFER_NATIVE_WIDTH;
 		}
@@ -2869,34 +2865,34 @@ void gfx3d_savestate(EMUFILE &os)
 		polylist->list[i].save(os);
 
 	// Write matrix stack data
-	os.write_32LE(mtxStackProjection.position);
+	os.write_32LE(mtxStackIndex[MATRIXMODE_PROJECTION]);
 	for (size_t j = 0; j < 16; j++)
 	{
-		os.write_32LE(mtxStackProjection.matrix[0][j]);
+		os.write_32LE(mtxStackProjection[0][j]);
 	}
 	
-	os.write_32LE(mtxStackPosition.position);
-	for (size_t i = 0; i < MatrixStack<MATRIXMODE_POSITION>::size; i++)
+	os.write_32LE(mtxStackIndex[MATRIXMODE_POSITION]);
+	for (size_t i = 0; i < NDSMATRIXSTACK_COUNT(MATRIXMODE_POSITION); i++)
 	{
 		for (size_t j = 0; j < 16; j++)
 		{
-			os.write_32LE(mtxStackPosition.matrix[i][j]);
+			os.write_32LE(mtxStackPosition[i][j]);
 		}
 	}
 	
-	os.write_32LE(mtxStackPositionVector.position);
-	for (size_t i = 0; i < MatrixStack<MATRIXMODE_POSITION_VECTOR>::size; i++)
+	os.write_32LE(mtxStackIndex[MATRIXMODE_POSITION_VECTOR]);
+	for (size_t i = 0; i < NDSMATRIXSTACK_COUNT(MATRIXMODE_POSITION_VECTOR); i++)
 	{
 		for (size_t j = 0; j < 16; j++)
 		{
-			os.write_32LE(mtxStackPositionVector.matrix[i][j]);
+			os.write_32LE(mtxStackPositionVector[i][j]);
 		}
 	}
 	
-	os.write_32LE(mtxStackTexture.position);
+	os.write_32LE(mtxStackIndex[MATRIXMODE_TEXTURE]);
 	for (size_t j = 0; j < 16; j++)
 	{
-		os.write_32LE(mtxStackTexture.matrix[0][j]);
+		os.write_32LE(mtxStackTexture[0][j]);
 	}
 
 	gxf_hardware.savestate(os);
@@ -2963,34 +2959,34 @@ bool gfx3d_loadstate(EMUFILE &is, int size)
 	if (version >= 2)
 	{
 		// Read matrix stack data
-		is.read_32LE(mtxStackProjection.position);
+		is.read_32LE(mtxStackIndex[MATRIXMODE_PROJECTION]);
 		for (size_t j = 0; j < 16; j++)
 		{
-			is.read_32LE(mtxStackProjection.matrix[0][j]);
+			is.read_32LE(mtxStackProjection[0][j]);
 		}
 		
-		is.read_32LE(mtxStackPosition.position);
-		for (size_t i = 0; i < MatrixStack<MATRIXMODE_POSITION>::size; i++)
+		is.read_32LE(mtxStackIndex[MATRIXMODE_POSITION]);
+		for (size_t i = 0; i < NDSMATRIXSTACK_COUNT(MATRIXMODE_POSITION); i++)
 		{
 			for (size_t j = 0; j < 16; j++)
 			{
-				is.read_32LE(mtxStackPosition.matrix[i][j]);
+				is.read_32LE(mtxStackPosition[i][j]);
 			}
 		}
 		
-		is.read_32LE(mtxStackPositionVector.position);
-		for (size_t i = 0; i < MatrixStack<MATRIXMODE_POSITION_VECTOR>::size; i++)
+		is.read_32LE(mtxStackIndex[MATRIXMODE_POSITION_VECTOR]);
+		for (size_t i = 0; i < NDSMATRIXSTACK_COUNT(MATRIXMODE_POSITION_VECTOR); i++)
 		{
 			for (size_t j = 0; j < 16; j++)
 			{
-				is.read_32LE(mtxStackPositionVector.matrix[i][j]);
+				is.read_32LE(mtxStackPositionVector[i][j]);
 			}
 		}
 		
-		is.read_32LE(mtxStackTexture.position);
+		is.read_32LE(mtxStackIndex[MATRIXMODE_TEXTURE]);
 		for (size_t j = 0; j < 16; j++)
 		{
-			is.read_32LE(mtxStackTexture.matrix[0][j]);
+			is.read_32LE(mtxStackTexture[0][j]);
 		}
 	}
 
@@ -3065,7 +3061,7 @@ void gfx3d_FinishLoadStateBufferRead()
 				for (size_t l = 0; l < GPU_FRAMEBUFFER_NATIVE_HEIGHT; l++)
 				{
 					const GPUEngineLineInfo &lineInfo = GPU->GetLineInfoAtIndex(l);
-					CopyLineExpandHinted<0xFFFF, true, false, true, 4>(lineInfo, src, dst);
+					CopyLineExpandHinted<0x3FFF, true, false, true, 4>(lineInfo, src, dst);
 					src += GPU_FRAMEBUFFER_NATIVE_WIDTH;
 					dst += lineInfo.pixelCount;
 				}
@@ -3091,8 +3087,12 @@ void gfx3d_parseCurrentDISP3DCNT()
 	gfx3d.state.enableEdgeMarking	= (DISP3DCNT.EnableEdgeMarking != 0);
 	gfx3d.state.enableFogAlphaOnly	= (DISP3DCNT.FogOnlyAlpha != 0);
 	gfx3d.state.enableFog			= (DISP3DCNT.EnableFog != 0);
-	gfx3d.state.fogShift			=  DISP3DCNT.FogShiftSHR;
 	gfx3d.state.enableClearImage	= (DISP3DCNT.RearPlaneMode != 0);
+	
+	// According to GBATEK, values greater than 10 force FogStep (0x400 >> FogShiftSHR) to become 0.
+	// So set FogShiftSHR to 11 in this case so that calculations using (0x400 >> FogShiftSHR) will
+	// equal 0.
+	gfx3d.state.fogShift			= (DISP3DCNT.FogShiftSHR <= 10) ? DISP3DCNT.FogShiftSHR : 11;
 }
 
 void ParseReg_DISP3DCNT()
@@ -3353,7 +3353,7 @@ bool GFX3D_Clipper::ClipPoly(const u16 polyIndex, const POLY &poly, const VERT *
 	CLIPLOG("==Begin poly==\n");
 
 	PolygonType outType;
-	const PolygonType type = poly.type;
+	const PolygonType polyType = poly.type;
 	numScratchClipVerts = 0;
 	
 	switch (CLIPPERMODE)
@@ -3361,7 +3361,7 @@ bool GFX3D_Clipper::ClipPoly(const u16 polyIndex, const POLY &poly, const VERT *
 		case ClipperMode_Full:
 		{
 			clipper1.init(this->_clippedPolyList[this->_clippedPolyCounter].clipVerts);
-			for (size_t i = 0; i < type; i++)
+			for (size_t i = 0; i < (size_t)polyType; i++)
 				clipper1.clipVert(verts[i]);
 			
 			outType = (PolygonType)clipper1.finish();
@@ -3371,7 +3371,7 @@ bool GFX3D_Clipper::ClipPoly(const u16 polyIndex, const POLY &poly, const VERT *
 		case ClipperMode_FullColorInterpolate:
 		{
 			clipper1i.init(this->_clippedPolyList[this->_clippedPolyCounter].clipVerts);
-			for (size_t i = 0; i < type; i++)
+			for (size_t i = 0; i < (size_t)polyType; i++)
 				clipper1i.clipVert(verts[i]);
 			
 			outType = (PolygonType)clipper1i.finish();
@@ -3381,7 +3381,7 @@ bool GFX3D_Clipper::ClipPoly(const u16 polyIndex, const POLY &poly, const VERT *
 		case ClipperMode_DetermineClipOnly:
 		{
 			clipper1d.init(this->_clippedPolyList[this->_clippedPolyCounter].clipVerts);
-			for (size_t i = 0; i < type; i++)
+			for (size_t i = 0; i < (size_t)polyType; i++)
 				clipper1d.clipVert(verts[i]);
 			
 			outType = (PolygonType)clipper1d.finish();

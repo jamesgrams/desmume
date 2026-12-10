@@ -1,6 +1,6 @@
 /*
 	Copyright (C) 2005 Guillaume Duhamel
-	Copyright (C) 2008-2019 DeSmuME team
+	Copyright (C) 2008-2022 DeSmuME team
 
 	This file is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -23,6 +23,10 @@
 #include <retro_inline.h>
 #include <math/fxp.h>
 
+#ifdef __APPLE__
+	#include <AvailabilityMacros.h>
+#endif
+
 //analyze microsoft compilers
 #ifdef _MSC_VER
 	#define HOST_WINDOWS
@@ -30,7 +34,7 @@
 
 // Determine CPU architecture for platforms that don't use the autoconf script
 #if defined(HOST_WINDOWS) || defined(DESMUME_COCOA)
-	#if defined(__x86_64__) || defined(__LP64) || defined(__IA64__) || defined(_M_X64) || defined(_WIN64)
+	#if defined(__x86_64__) || defined(__LP64) || defined(__IA64__) || defined(_M_X64) || defined(_WIN64) || defined(__aarch64__) || defined(_M_ARM64) || defined(__ppc64__)
 		#define HOST_64
 	#else
 		#define HOST_32
@@ -51,6 +55,14 @@
 #ifdef __GNUC__
 	#ifdef __ALTIVEC__
 		#define ENABLE_ALTIVEC
+	#endif
+
+// For now, we'll be starting off with only using NEON-A64 for easier testing
+// and development. If the development for A64 goes well and if an A32 backport
+// is discovered to be feasible, then we may explore backporting the NEON code
+// to A32 at a later date.
+	#if (defined(__ARM_NEON__) || defined(__ARM_NEON)) && (defined(__aarch64__) || defined(_M_ARM64))
+		#define ENABLE_NEON_A64
 	#endif
 
 	#ifdef __SSE__
@@ -96,7 +108,7 @@
 		#define ENABLE_AVX512_0
 	#endif
 
-	#if defined(ENABLE_AVX512_0) && defined(__AVX512BW__) && defined(__AVX512DQ__)
+	#if defined(ENABLE_AVX512_0) && defined(__AVX512BW__) && defined(__AVX512DQ__) && !defined(FORCE_AVX512_0)
 		#define ENABLE_AVX512_1
 	#endif
 
@@ -258,6 +270,16 @@ typedef vector unsigned int v128u32;
 typedef vector signed int v128s32;
 #endif
 
+#ifdef ENABLE_NEON_A64
+#include <arm_neon.h>
+typedef uint8x16_t v128u8;
+typedef int8x16_t v128s8;
+typedef uint16x8_t v128u16;
+typedef int16x8_t v128s16;
+typedef uint32x4_t v128u32;
+typedef int32x4_t v128s32;
+#endif
+
 #ifdef ENABLE_SSE2
 #include <emmintrin.h>
 typedef __m128i v128u8;
@@ -366,7 +388,7 @@ inline bool atomic_test_and_set_barrier32(volatile s32 *V, s32 M)		{ return (_in
 inline bool atomic_test_and_clear_32(volatile s32 *V, s32 M)			{ return (_interlockedbittestandreset((volatile LONG *)V, (LONG)M)) ? true : false; }
 inline bool atomic_test_and_clear_barrier32(volatile s32 *V, s32 M)		{ return (_interlockedbittestandreset((volatile LONG *)V, (LONG)M)) ? true : false; }
 
-#elif defined(DESMUME_COCOA)
+#elif defined(DESMUME_COCOA) && ( !defined(__clang__) || (__clang_major__ < 9) || !defined(MAC_OS_X_VERSION_10_7) || (MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_7) )
 #include <libkern/OSAtomic.h>
 
 #define atomic_add_32(V,M)						OSAtomicAdd32((M),(V))
@@ -413,6 +435,25 @@ inline bool atomic_test_and_clear_32(volatile s32 *V, s32 M)			{ return (std::at
 inline bool atomic_test_and_clear_barrier32(volatile s32 *V, s32 M)		{ return (std::atomic_fetch_and_explicit<s32>((volatile std::atomic<s32> *)V,~(s32)(0x80>>((M)&0x07)), std::memory_order::memory_order_seq_cst) & (0x80>>((M)&0x07))) ? true : false; }
 
 #endif
+
+// Flags used to determine how a conversion function swaps bytes for big-endian systems.
+// These flags should be ignored on little-endian systems.
+enum BESwapFlags
+{
+	BESwapNone    = 0x00, // No byte swapping for both incoming and outgoing data. All data is used as-is.
+	
+	BESwapIn      = 0x01, // All incoming data is byte swapped; outgoing data is used as-is.
+	BESwapPre     = 0x01, // An alternate name for "BESwapIn"
+	BESwapSrc     = 0x01, // An alternate name for "BESwapIn"
+	
+	BESwapOut     = 0x02, // All incoming data is used as-is; outgoing data is byte swapped.
+	BESwapPost    = 0x02, // An alternate name for "BESwapOut"
+	BESwapDst     = 0x02, // An alternate name for "BESwapOut"
+	
+	BESwapInOut   = 0x03, // Both incoming data and outgoing data are byte swapped.
+	BESwapPrePost = 0x03, // An alternate name for "BESwapInOut"
+	BESwapSrcDst  = 0x03  // An alternate name for "BESwapInOut"
+};
 
 /* little endian (ds' endianess) to local endianess convert macros */
 #ifdef MSB_FIRST	/* local arch is big endian */

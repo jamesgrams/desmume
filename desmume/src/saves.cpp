@@ -2,7 +2,7 @@
 	Copyright (C) 2006 Normmatt
 	Copyright (C) 2006 Theo Berkau
 	Copyright (C) 2007 Pascal Giard
-	Copyright (C) 2008-2017 DeSmuME team
+	Copyright (C) 2008-2021 DeSmuME team
 
 	This file is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -57,6 +57,7 @@
 
 #ifdef HOST_WINDOWS
 #include "frontend/windows/main.h"
+extern char IniName[MAX_PATH];
 #endif
 
 int lastSaveState = 0;		//Keeps track of last savestate used for quick save/load functions
@@ -606,7 +607,7 @@ static void cp15_savestate(EMUFILE &os)
 	//version
 	os.write_32LE(1);
 
-	cp15.saveone(os);
+	armcp15_saveone(&cp15, os);
 	//ARM7 not have coprocessor
 	//cp15_saveone((armcp15_t *)NDS_ARM7.coproc[15],os);
 }
@@ -618,22 +619,13 @@ static bool cp15_loadstate(EMUFILE &is, int size)
 	if (is.read_32LE(version) != 1) return false;
 	if (version > 1) return false;
 
-	if (!cp15.loadone(is)) return false;
+	if (!armcp15_loadone(&cp15, is)) return false;
 	
 	if (version == 0)
 	{
 		//ARM7 not have coprocessor
-		
-		// TODO: What's going on here with tmp_buf?
-		u8 *tmp_buf = new u8 [sizeof(armcp15_t)];
-		if (!tmp_buf) return false;
-		
-		if (!cp15.loadone(is))
-		{
-			delete [] tmp_buf;
+		if (!armcp15_loadone(&cp15, is))
 			return false;
-		}
-		delete [] tmp_buf;
 	}
 
 	return true;
@@ -663,7 +655,12 @@ void clear_savestates()
 // Scan for existing savestates and update struct
 void scan_savestates()
 {
+	#ifdef _MSC_VER
+	struct _stat64i32 sbuf;
+	#else 
 	struct stat sbuf;
+	#endif
+
 	char filename[MAX_PATH + 1];
 
 	clear_savestates();
@@ -674,7 +671,14 @@ void scan_savestates()
 
 		if (strlen(filename) + strlen(".dst") + strlen("-2147483648") /* = biggest string for i */ > MAX_PATH) return;
 		sprintf(filename + strlen(filename), ".ds%d", i);
+
+		#ifdef _MSC_VER
+		wchar_t wgarbage[1024] = {0};
+		MultiByteToWideChar(CP_UTF8, 0, filename, -1, wgarbage, 1024);
+		if (_wstat(wgarbage, &sbuf) == -1) continue;
+		#else
 		if (stat(filename, &sbuf) == -1) continue;
+		#endif
 		savestates[i].exists = TRUE;
 		strncpy(savestates[i].date, format_time(sbuf.st_mtime), 40);
 		savestates[i].date[40 - 1] = '\0';
@@ -726,8 +730,45 @@ void loadstate_slot(int num)
 
 	path.getpathnoext(path.STATE_SLOTS, filename);
 
+	//save the state before we load the state, to give people a path for recovery in case they hit the wrong key
+	#ifdef HOST_WINDOWS
+	if(!GetPrivateProfileInt("General", "BackupSavestateSuppress", 0, IniName))
+	#endif
+	{
+		if(movieMode == MOVIEMODE_INACTIVE)
+		{
+			std::string dirname = (std::string)filename + " (backups)";
+			#ifdef HOST_WINDOWS
+			static const char PSS = '\\';
+			#else
+			static const char PSS = '/';
+			#endif
+			mkdir(dirname.c_str(),0777);
+			static unsigned seed;
+			for(;;)
+			{
+				std::string fname = dirname + PSS;
+				char mini[100];
+				sprintf(mini,"%u",seed);
+				fname += mini + (std::string)".dst";
+				FILE* f = fopen(fname.c_str(),"rb");
+				if(f)
+				{
+					seed = rand()*16000+rand();
+					fclose(f);
+					continue;
+				}
+				seed++;
+				savestate_save(fname.c_str());
+				printf("Creating backup of current state prior to loadstate as path: %s\n",fname.c_str());
+				break;
+			}
+		}
+	}
+
 	if (strlen(filename) + strlen(".dsx") + strlen("-2147483648") /* = biggest string for num */ > MAX_PATH) return;
 	sprintf(filename + strlen(filename), ".ds%d", num);
+
 	if (savestate_load(filename))
 	{
 		driver->SetLineColor(255, 255, 255);
@@ -1040,17 +1081,15 @@ bool savestate_save(EMUFILE &outstream, int compressionLevel)
 bool savestate_save (const char *file_name)
 {
 	EMUFILE_MEMORY ms;
-	size_t elems_written;
 	if (!savestate_save(ms))
 		return false;
 
-	FILE* file = fopen(file_name,"wb");
-	if(file)
-	{
-		elems_written = fwrite(ms.buf(),1,ms.size(),file);
-		fclose(file);
-		return (elems_written == ms.size());
-	} else return false;
+	EMUFILE_FILE file(file_name, "wb");
+	if(file.fail())
+		return false;
+
+	file.fwrite(ms.buf(), ms.size());
+	return true;
 }
 
 static void wifi_savestate(EMUFILE &os)
@@ -1147,11 +1186,7 @@ static bool ReadStateChunks(EMUFILE &is, s32 totalsize)
 			case 91: if(!gfx3d_loadstate(is,size)) ret=false; break;
 			case 100: if(!ReadStateChunk(is,SF_MOVIE, size)) ret=false; break;
 			case 101: if(!mov_loadstate(is, size)) ret=false; break;
-				
-			case 111:
-				if(!wifiHandler->LoadState(is,size)) ret=false; break;
-				break;
-
+			case 111: if(!wifiHandler->LoadState(is,size)) ret=false; break;
 			case 120: if(!ReadStateChunk(is,SF_RTC,size)) ret=false; break;
 			case 130: if(!ReadStateChunk(is,SF_INFO,size)) ret=false; else haveInfo=true; break;
 			case 140: if(!s_slot1_loadstate(is, size)) ret=false; break;

@@ -1,5 +1,5 @@
 /*
-	Copyright (C) 2009-2016 DeSmuME team
+	Copyright (C) 2009-2021 DeSmuME team
 
 	This file is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -100,7 +100,7 @@ std::string Path::ScrubInvalid(std::string str)
 	for (std::string::iterator it(str.begin()); it != str.end(); ++it)
 	{
 		bool ok = true;
-		for(int i=0;i<ARRAY_SIZE(InvalidPathChars);i++)
+		for (size_t i = 0; i < ARRAY_SIZE(InvalidPathChars); i++)
 		{
 			if(InvalidPathChars[i] == *it)
 			{
@@ -143,38 +143,34 @@ std::string Path::GetFileExt(std::string fileName)
 
 //-----------------------------------
 #ifdef HOST_WINDOWS
-void FCEUD_MakePathDirs(const char *fname)
+//https://stackoverflow.com/questions/1530760/how-do-i-recursively-create-a-folder-in-win32
+BOOL DirectoryExists(LPCTSTR szPath)
 {
-	char path[MAX_PATH];
-	const char* div = fname;
+	DWORD dwAttrib = GetFileAttributes(szPath);
 
+	return (dwAttrib != INVALID_FILE_ATTRIBUTES &&
+		(dwAttrib & FILE_ATTRIBUTE_DIRECTORY));
+}
+
+void createDirectoryRecursively(std::wstring path)
+{
+	signed int pos = 0;
+	std::vector<std::wstring> parts;
 	do
 	{
-		const char* fptr = strchr(div, '\\');
+		pos = path.find_first_of(L"\\/", pos + 1);
+		parts.push_back(path.substr(0, pos));
+	} while (pos != std::wstring::npos);
+	if(parts.size()==0) return;
+	parts.pop_back();
+	for(auto &str : parts)
+		CreateDirectoryW(str.c_str(), NULL);
+}
 
-		if(!fptr)
-		{
-			fptr = strchr(div, '/');
-		}
 
-		if(!fptr)
-		{
-			break;
-		}
-
-		int off = fptr - fname;
-		strncpy(path, fname, off);
-		path[off] = '\0';
-		mkdir(path,0);
-
-		div = fptr + 1;
-		
-		while(div[0] == '\\' || div[0] == '/')
-		{
-			div++;
-		}
-
-	} while(1);
+void FCEUD_MakePathDirs(const char *fname)
+{
+	createDirectoryRecursively(mbstowcs(fname));
 }
 #endif
 //------------------------------
@@ -252,15 +248,17 @@ void PathInfo::ReadPathSettings()
 		LoadModulePath();
 
 	ReadKey(pathToRoms, ROMKEY);
-	if( !customSaveDir ) {
+	if (launchSaveDir.empty())
 		ReadKey(pathToBattery, BATTERYKEY);
-	}
+	else
+		strcpy(pathToBattery, launchSaveDir.c_str());
 	ReadKey(pathToSramImportExport, SRAMIMPORTKEY);
 	ReadKey(pathToStates, STATEKEY);
 	ReadKey(pathToStateSlots, STATESLOTKEY);
-	if( !customScreenshotDir ) {
+	if (launchScreenshotDir.empty())
 		ReadKey(pathToScreenshots, SCREENSHOTKEY);
-	}
+	else
+		strcpy(pathToScreenshots, launchScreenshotDir.c_str());
 	ReadKey(pathToAviFiles, AVIKEY);
 	ReadKey(pathToCheats, CHEATKEY);
 	ReadKey(pathToSounds, SOUNDKEY);
@@ -414,8 +412,6 @@ void PathInfo::formatname(char *output)
 	std::string file;
 	time_t now = time(NULL);
 	tm *time_struct = localtime(&now);
-
-	srand((unsigned)now);
 
 	for (char*  p = screenshotFormat,
 		*end = p + sizeof(screenshotFormat); p < end; p++)

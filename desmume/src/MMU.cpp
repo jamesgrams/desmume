@@ -1,7 +1,7 @@
 /*
 	Copyright (C) 2006 yopyop
 	Copyright (C) 2007 shash
-	Copyright (C) 2007-2018 DeSmuME team
+	Copyright (C) 2007-2022 DeSmuME team
 
 	This file is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -55,7 +55,7 @@
 #endif
 
 //TODO - do we need these here?
-_KEY2 key2;
+static _KEY2 key2;
 
 //http://home.utah.edu/~nahaj/factoring/isqrt.c.html
 static u64 isqrt (u64 x) {
@@ -1128,7 +1128,7 @@ static void execdiv() {
 
 DSI_TSC::DSI_TSC()
 {
-	for(int i=0;i<ARRAY_SIZE(registers);i++)
+	for (size_t i = 0; i < ARRAY_SIZE(registers); i++)
 		registers[i] = 0x00;
 	reset_command();
 }
@@ -1224,7 +1224,7 @@ bool DSI_TSC::save_state(EMUFILE &os)
 	os.write_u8(read_flag);
 	os.write_32LE(state);
 	os.write_32LE(readcount);
-	for (int i = 0; i < ARRAY_SIZE(registers); i++)
+	for (size_t i = 0; i < ARRAY_SIZE(registers); i++)
 		os.write_u8(registers[i]);
 
 	return true;
@@ -1239,7 +1239,7 @@ bool DSI_TSC::load_state(EMUFILE &is)
 	is.read_u8(read_flag);
 	is.read_32LE(state);
 	is.read_32LE(readcount);
-	for (int i = 0; i < ARRAY_SIZE(registers); i++)
+	for (size_t i = 0; i < ARRAY_SIZE(registers); i++)
 		is.read_u8(registers[i]);
 
 	return true;
@@ -1947,8 +1947,8 @@ u32 TGXSTAT::read32()
 
 	// stack position always equal zero. possible timings is wrong
 	// using in "The Wild West"
-	int proj_level = mtxStackProjection.position & 1;
-	int mv_level = mtxStackPosition.position & 31;
+	int proj_level = mtxStackIndex[MATRIXMODE_PROJECTION] & 1;
+	int mv_level = mtxStackIndex[MATRIXMODE_POSITION] & 31;
 	ret |= ((proj_level << 13) | (mv_level << 8));
 
 	ret |= sb<<14;	//stack busy
@@ -1983,7 +1983,7 @@ void TGXSTAT::write32(const u32 val)
 		// Writing "1" to Bit15 does reset the Error Flag (Bit15), 
 		// and additionally resets the Projection Stack Pointer (Bit13)
 		// (and probably (?) also the Texture Stack Pointer)??
-		mtxStackProjection.position = 0;
+		mtxStackIndex[MATRIXMODE_PROJECTION] = 0;
 		se = 0; //clear stack error flag
 	}
 	//printf("gxstat write: %08X while gxfifo.size=%d\n",val,gxFIFO.size);
@@ -2366,12 +2366,14 @@ void DmaController::doCopy()
 
 void triggerDma(EDMAMode mode)
 {
-	MACRODO2(0, {
-		const int i=X;
-		MACRODO4(0, {
-			const int j=X;
-			MMU_new.dma[i][j].tryTrigger(mode);
-		});
+	MACRODO4(0, {
+		const int j=X;
+		MMU_new.dma[0][j].tryTrigger(mode);
+	});
+	
+	MACRODO4(0, {
+		const int j=X;
+		MMU_new.dma[1][j].tryTrigger(mode);
 	});
 }
 
@@ -3335,20 +3337,16 @@ void FASTCALL _MMU_ARM9_write08(u32 adr, u8 val)
 					
 				case REG_DISPA_WIN0H:
 					T1WriteByte(MMU.ARM9_REG, 0x0040, val);
-					mainEngine->ParseReg_WINnH<0>();
 					return;
 				case REG_DISPA_WIN0H+1:
 					T1WriteByte(MMU.ARM9_REG, 0x0041, val);
-					mainEngine->ParseReg_WINnH<0>();
 					return;
 					
 				case REG_DISPA_WIN1H:
 					T1WriteByte(MMU.ARM9_REG, 0x0042, val);
-					mainEngine->ParseReg_WINnH<1>();
 					return;
 				case REG_DISPA_WIN1H+1:
 					T1WriteByte(MMU.ARM9_REG, 0x0043, val);
-					mainEngine->ParseReg_WINnH<1>();
 					return;
 					
 				case REG_DISPA_WIN0V:
@@ -3427,7 +3425,7 @@ void FASTCALL _MMU_ARM9_write08(u32 adr, u8 val)
 					return;
 					
 				case REG_DISPA_DISPMMEMFIFO:
-					DISP_FIFOsend(val);
+					DISP_FIFOsend_u32(val);
 					return;
 					
 				case REG_DISPB_BG0HOFS:
@@ -3504,20 +3502,16 @@ void FASTCALL _MMU_ARM9_write08(u32 adr, u8 val)
 					
 				case REG_DISPB_WIN0H:
 					T1WriteByte(MMU.ARM9_REG, 0x1040, val);
-					subEngine->ParseReg_WINnH<0>();
 					return;
 				case REG_DISPB_WIN0H+1:
 					T1WriteByte(MMU.ARM9_REG, 0x1041, val);
-					subEngine->ParseReg_WINnH<0>();
 					return;
 					
 				case REG_DISPB_WIN1H:
 					T1WriteByte(MMU.ARM9_REG, 0x1042, val);
-					subEngine->ParseReg_WINnH<1>();
 					return;
 				case REG_DISPB_WIN1H+1:
 					T1WriteByte(MMU.ARM9_REG, 0x1043, val);
-					subEngine->ParseReg_WINnH<1>();
 					return;
 					
 				case REG_DISPB_WIN0V:
@@ -3792,93 +3786,155 @@ void FASTCALL _MMU_ARM9_write16(u32 adr, u16 val)
 					return;
 					
 				case REG_DISPA_BG0HOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x0010, val);
+					HostWriteWord(MMU.ARM9_REG, 0x0010, val);
 					mainEngine->ParseReg_BGnHOFS<GPULayerID_BG0>();
 					return;
 					
 				case REG_DISPA_BG0VOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x0012, val);
+					HostWriteWord(MMU.ARM9_REG, 0x0012, val);
 					mainEngine->ParseReg_BGnVOFS<GPULayerID_BG0>();
 					return;
 					
 				case REG_DISPA_BG1HOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x0014, val);
+					HostWriteWord(MMU.ARM9_REG, 0x0014, val);
 					mainEngine->ParseReg_BGnHOFS<GPULayerID_BG1>();
 					return;
 					
 				case REG_DISPA_BG1VOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x0016, val);
+					HostWriteWord(MMU.ARM9_REG, 0x0016, val);
 					mainEngine->ParseReg_BGnVOFS<GPULayerID_BG1>();
 					return;
 					
 				case REG_DISPA_BG2HOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x0018, val);
+					HostWriteWord(MMU.ARM9_REG, 0x0018, val);
 					mainEngine->ParseReg_BGnHOFS<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPA_BG2VOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x001A, val);
+					HostWriteWord(MMU.ARM9_REG, 0x001A, val);
 					mainEngine->ParseReg_BGnVOFS<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPA_BG3HOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x001C, val);
+					HostWriteWord(MMU.ARM9_REG, 0x001C, val);
 					mainEngine->ParseReg_BGnHOFS<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPA_BG3VOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x001E, val);
+					HostWriteWord(MMU.ARM9_REG, 0x001E, val);
 					mainEngine->ParseReg_BGnVOFS<GPULayerID_BG3>();
 					return;
 					
+				case REG_DISPA_BG2PA:
+					HostWriteWord(MMU.ARM9_REG, 0x0020, val);
+					return;
+					
+				case REG_DISPA_BG2PB:
+					HostWriteWord(MMU.ARM9_REG, 0x0022, val);
+					return;
+					
+				case REG_DISPA_BG2PC:
+					HostWriteWord(MMU.ARM9_REG, 0x0024, val);
+					return;
+					
+				case REG_DISPA_BG2PD:
+					HostWriteWord(MMU.ARM9_REG, 0x0026, val);
+					return;
+					
 				case REG_DISPA_BG2XL:
-					T1WriteWord(MMU.ARM9_REG, 0x0028, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x0028, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x002A, val);
+#endif
 					mainEngine->ParseReg_BGnX<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPA_BG2XH:
-					T1WriteWord(MMU.ARM9_REG, 0x002A, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x002A, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x0028, val);
+#endif
 					mainEngine->ParseReg_BGnX<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPA_BG2YL:
-					T1WriteWord(MMU.ARM9_REG, 0x002C, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x002C, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x002E, val);
+#endif
 					mainEngine->ParseReg_BGnY<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPA_BG2YH:
-					T1WriteWord(MMU.ARM9_REG, 0x002E, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x002E, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x002C, val);
+#endif
 					mainEngine->ParseReg_BGnY<GPULayerID_BG2>();
 					return;
 					
+				case REG_DISPA_BG3PA:
+					HostWriteWord(MMU.ARM9_REG, 0x0030, val);
+					return;
+					
+				case REG_DISPA_BG3PB:
+					HostWriteWord(MMU.ARM9_REG, 0x0032, val);
+					return;
+					
+				case REG_DISPA_BG3PC:
+					HostWriteWord(MMU.ARM9_REG, 0x0034, val);
+					return;
+					
+				case REG_DISPA_BG3PD:
+					HostWriteWord(MMU.ARM9_REG, 0x0036, val);
+					return;
+					
 				case REG_DISPA_BG3XL:
-					T1WriteWord(MMU.ARM9_REG, 0x0038, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x0038, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x003A, val);
+#endif
 					mainEngine->ParseReg_BGnX<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPA_BG3XH:
-					T1WriteWord(MMU.ARM9_REG, 0x003A, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x003A, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x0038, val);
+#endif
 					mainEngine->ParseReg_BGnX<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPA_BG3YL:
-					T1WriteWord(MMU.ARM9_REG, 0x003C, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x003C, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x003E, val);
+#endif
 					mainEngine->ParseReg_BGnY<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPA_BG3YH:
-					T1WriteWord(MMU.ARM9_REG, 0x003E, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x003E, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x003C, val);
+#endif
 					mainEngine->ParseReg_BGnY<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPA_WIN0H:
 					T1WriteWord(MMU.ARM9_REG, 0x0040, val);
-					mainEngine->ParseReg_WINnH<0>();
 					return;
 					
 				case REG_DISPA_WIN1H:
 					T1WriteWord(MMU.ARM9_REG, 0x0042, val);
-					mainEngine->ParseReg_WINnH<1>();
 					return;
 					
 				case REG_DISPA_WIN0V:
@@ -3936,7 +3992,7 @@ void FASTCALL _MMU_ARM9_write16(u32 adr, u16 val)
 					return;
 					
 				case REG_DISPA_DISPMMEMFIFO:
-					DISP_FIFOsend(val);
+					DISP_FIFOsend_u32(val);
 					return;
 					
 				case REG_DISPA_MASTERBRIGHT:
@@ -3979,93 +4035,155 @@ void FASTCALL _MMU_ARM9_write16(u32 adr, u16 val)
 					return;
 					
 				case REG_DISPB_BG0HOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x1010, val);
+					HostWriteWord(MMU.ARM9_REG, 0x1010, val);
 					subEngine->ParseReg_BGnHOFS<GPULayerID_BG0>();
 					return;
 					
 				case REG_DISPB_BG0VOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x1012, val);
+					HostWriteWord(MMU.ARM9_REG, 0x1012, val);
 					subEngine->ParseReg_BGnVOFS<GPULayerID_BG0>();
 					return;
 					
 				case REG_DISPB_BG1HOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x1014, val);
+					HostWriteWord(MMU.ARM9_REG, 0x1014, val);
 					subEngine->ParseReg_BGnHOFS<GPULayerID_BG1>();
 					return;
 					
 				case REG_DISPB_BG1VOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x1016, val);
+					HostWriteWord(MMU.ARM9_REG, 0x1016, val);
 					subEngine->ParseReg_BGnVOFS<GPULayerID_BG1>();
 					return;
 					
 				case REG_DISPB_BG2HOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x1018, val);
+					HostWriteWord(MMU.ARM9_REG, 0x1018, val);
 					subEngine->ParseReg_BGnHOFS<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPB_BG2VOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x101A, val);
+					HostWriteWord(MMU.ARM9_REG, 0x101A, val);
 					subEngine->ParseReg_BGnVOFS<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPB_BG3HOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x101C, val);
+					HostWriteWord(MMU.ARM9_REG, 0x101C, val);
 					subEngine->ParseReg_BGnHOFS<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPB_BG3VOFS:
-					T1WriteWord(MMU.ARM9_REG, 0x101E, val);
+					HostWriteWord(MMU.ARM9_REG, 0x101E, val);
 					subEngine->ParseReg_BGnVOFS<GPULayerID_BG3>();
 					return;
 					
+				case REG_DISPB_BG2PA:
+					HostWriteWord(MMU.ARM9_REG, 0x1020, val);
+					return;
+					
+				case REG_DISPB_BG2PB:
+					HostWriteWord(MMU.ARM9_REG, 0x1022, val);
+					return;
+					
+				case REG_DISPB_BG2PC:
+					HostWriteWord(MMU.ARM9_REG, 0x1024, val);
+					return;
+					
+				case REG_DISPB_BG2PD:
+					HostWriteWord(MMU.ARM9_REG, 0x1026, val);
+					return;
+					
 				case REG_DISPB_BG2XL:
-					T1WriteWord(MMU.ARM9_REG, 0x1028, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x1028, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x102A, val);
+#endif
 					subEngine->ParseReg_BGnX<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPB_BG2XH:
-					T1WriteWord(MMU.ARM9_REG, 0x102A, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x102A, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x1028, val);
+#endif
 					subEngine->ParseReg_BGnX<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPB_BG2YL:
-					T1WriteWord(MMU.ARM9_REG, 0x102C, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x102C, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x102E, val);
+#endif
 					subEngine->ParseReg_BGnY<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPB_BG2YH:
-					T1WriteWord(MMU.ARM9_REG, 0x102E, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x102E, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x102C, val);
+#endif
 					subEngine->ParseReg_BGnY<GPULayerID_BG2>();
 					return;
 					
+				case REG_DISPB_BG3PA:
+					HostWriteWord(MMU.ARM9_REG, 0x1030, val);
+					return;
+					
+				case REG_DISPB_BG3PB:
+					HostWriteWord(MMU.ARM9_REG, 0x1032, val);
+					return;
+					
+				case REG_DISPB_BG3PC:
+					HostWriteWord(MMU.ARM9_REG, 0x1034, val);
+					return;
+					
+				case REG_DISPB_BG3PD:
+					HostWriteWord(MMU.ARM9_REG, 0x1036, val);
+					return;
+					
 				case REG_DISPB_BG3XL:
-					T1WriteWord(MMU.ARM9_REG, 0x1038, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x1038, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x103A, val);
+#endif
 					subEngine->ParseReg_BGnX<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPB_BG3XH:
-					T1WriteWord(MMU.ARM9_REG, 0x103A, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x103A, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x1038, val);
+#endif
 					subEngine->ParseReg_BGnX<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPB_BG3YL:
-					T1WriteWord(MMU.ARM9_REG, 0x103C, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x103C, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x103E, val);
+#endif
 					subEngine->ParseReg_BGnY<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPB_BG3YH:
-					T1WriteWord(MMU.ARM9_REG, 0x103E, val);
+#ifndef MSB_FIRST
+					HostWriteWord(MMU.ARM9_REG, 0x103E, val);
+#else
+					HostWriteWord(MMU.ARM9_REG, 0x103C, val);
+#endif
 					subEngine->ParseReg_BGnY<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPB_WIN0H:
 					T1WriteWord(MMU.ARM9_REG, 0x1040, val);
-					subEngine->ParseReg_WINnH<0>();
 					return;
 					
 				case REG_DISPB_WIN1H:
 					T1WriteWord(MMU.ARM9_REG, 0x1042, val);
-					subEngine->ParseReg_WINnH<1>();
 					return;
 					
 				case REG_DISPB_WIN0V:
@@ -4415,53 +4533,67 @@ void FASTCALL _MMU_ARM9_write32(u32 adr, u32 val)
 					return;
 					
 				case REG_DISPA_BG0HOFS:
-					T1WriteLong(MMU.ARM9_REG, 0x0010, val);
+					HostWriteTwoWords(MMU.ARM9_REG, 0x0010, val);
 					mainEngine->ParseReg_BGnHOFS<GPULayerID_BG0>();
 					mainEngine->ParseReg_BGnVOFS<GPULayerID_BG0>();
 					return;
 					
 				case REG_DISPA_BG1HOFS:
-					T1WriteLong(MMU.ARM9_REG, 0x0014, val);
+					HostWriteTwoWords(MMU.ARM9_REG, 0x0014, val);
 					mainEngine->ParseReg_BGnHOFS<GPULayerID_BG1>();
 					mainEngine->ParseReg_BGnVOFS<GPULayerID_BG1>();
 					return;
 					
 				case REG_DISPA_BG2HOFS:
-					T1WriteLong(MMU.ARM9_REG, 0x0018, val);
+					HostWriteTwoWords(MMU.ARM9_REG, 0x0018, val);
 					mainEngine->ParseReg_BGnHOFS<GPULayerID_BG2>();
 					mainEngine->ParseReg_BGnVOFS<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPA_BG3HOFS:
-					T1WriteLong(MMU.ARM9_REG, 0x001C, val);
+					HostWriteTwoWords(MMU.ARM9_REG, 0x001C, val);
 					mainEngine->ParseReg_BGnHOFS<GPULayerID_BG3>();
 					mainEngine->ParseReg_BGnVOFS<GPULayerID_BG3>();
 					return;
 					
+				case REG_DISPA_BG2PA:
+					HostWriteTwoWords(MMU.ARM9_REG, 0x0020, val);
+					return;
+					
+				case REG_DISPA_BG2PC:
+					HostWriteTwoWords(MMU.ARM9_REG, 0x0024, val);
+					return;
+					
 				case REG_DISPA_BG2XL:
-					T1WriteLong(MMU.ARM9_REG, 0x0028, val);
+					HostWriteLong(MMU.ARM9_REG, 0x0028, val);
 					mainEngine->ParseReg_BGnX<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPA_BG2YL:
-					T1WriteLong(MMU.ARM9_REG, 0x002C, val);
+					HostWriteLong(MMU.ARM9_REG, 0x002C, val);
 					mainEngine->ParseReg_BGnY<GPULayerID_BG2>();
 					return;
 					
+				case REG_DISPA_BG3PA:
+					HostWriteTwoWords(MMU.ARM9_REG, 0x0030, val);
+					return;
+					
+				case REG_DISPA_BG3PC:
+					HostWriteTwoWords(MMU.ARM9_REG, 0x0034, val);
+					return;
+					
 				case REG_DISPA_BG3XL:
-					T1WriteLong(MMU.ARM9_REG, 0x0038, val);
+					HostWriteLong(MMU.ARM9_REG, 0x0038, val);
 					mainEngine->ParseReg_BGnX<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPA_BG3YL:
-					T1WriteLong(MMU.ARM9_REG, 0x003C, val);
+					HostWriteLong(MMU.ARM9_REG, 0x003C, val);
 					mainEngine->ParseReg_BGnY<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPA_WIN0H:
 					T1WriteLong(MMU.ARM9_REG, 0x0040, val);
-					mainEngine->ParseReg_WINnH<0>();
-					mainEngine->ParseReg_WINnH<1>();
 					return;
 					
 				case REG_DISPA_WIN0V:
@@ -4503,7 +4635,7 @@ void FASTCALL _MMU_ARM9_write32(u32 adr, u32 val)
 					return;
 					
 				case REG_DISPA_DISPMMEMFIFO:
-					DISP_FIFOsend(val);
+					DISP_FIFOsend_u32(val);
 					return;
 					
 				case REG_DISPA_MASTERBRIGHT:
@@ -4530,53 +4662,67 @@ void FASTCALL _MMU_ARM9_write32(u32 adr, u32 val)
 					return;
 					
 				case REG_DISPB_BG0HOFS:
-					T1WriteLong(MMU.ARM9_REG, 0x1010, val);
+					HostWriteTwoWords(MMU.ARM9_REG, 0x1010, val);
 					subEngine->ParseReg_BGnHOFS<GPULayerID_BG0>();
 					subEngine->ParseReg_BGnVOFS<GPULayerID_BG0>();
 					return;
 					
 				case REG_DISPB_BG1HOFS:
-					T1WriteLong(MMU.ARM9_REG, 0x1014, val);
+					HostWriteTwoWords(MMU.ARM9_REG, 0x1014, val);
 					subEngine->ParseReg_BGnHOFS<GPULayerID_BG1>();
 					subEngine->ParseReg_BGnVOFS<GPULayerID_BG1>();
 					return;
 					
 				case REG_DISPB_BG2HOFS:
-					T1WriteLong(MMU.ARM9_REG, 0x1018, val);
+					HostWriteTwoWords(MMU.ARM9_REG, 0x1018, val);
 					subEngine->ParseReg_BGnHOFS<GPULayerID_BG2>();
 					subEngine->ParseReg_BGnVOFS<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPB_BG3HOFS:
-					T1WriteLong(MMU.ARM9_REG, 0x101C, val);
+					HostWriteTwoWords(MMU.ARM9_REG, 0x101C, val);
 					subEngine->ParseReg_BGnHOFS<GPULayerID_BG3>();
 					subEngine->ParseReg_BGnVOFS<GPULayerID_BG3>();
 					return;
 					
+				case REG_DISPB_BG2PA:
+					HostWriteTwoWords(MMU.ARM9_REG, 0x1020, val);
+					return;
+					
+				case REG_DISPB_BG2PC:
+					HostWriteTwoWords(MMU.ARM9_REG, 0x1024, val);
+					return;
+					
 				case REG_DISPB_BG2XL:
-					T1WriteLong(MMU.ARM9_REG, 0x1028, val);
+					HostWriteLong(MMU.ARM9_REG, 0x1028, val);
 					subEngine->ParseReg_BGnX<GPULayerID_BG2>();
 					return;
 					
 				case REG_DISPB_BG2YL:
-					T1WriteLong(MMU.ARM9_REG, 0x102C, val);
+					HostWriteLong(MMU.ARM9_REG, 0x102C, val);
 					subEngine->ParseReg_BGnY<GPULayerID_BG2>();
 					return;
 					
+				case REG_DISPB_BG3PA:
+					HostWriteTwoWords(MMU.ARM9_REG, 0x1030, val);
+					return;
+					
+				case REG_DISPB_BG3PC:
+					HostWriteTwoWords(MMU.ARM9_REG, 0x1034, val);
+					return;
+					
 				case REG_DISPB_BG3XL:
-					T1WriteLong(MMU.ARM9_REG, 0x1038, val);
+					HostWriteLong(MMU.ARM9_REG, 0x1038, val);
 					subEngine->ParseReg_BGnX<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPB_BG3YL:
-					T1WriteLong(MMU.ARM9_REG, 0x103C, val);
+					HostWriteLong(MMU.ARM9_REG, 0x103C, val);
 					subEngine->ParseReg_BGnY<GPULayerID_BG3>();
 					return;
 					
 				case REG_DISPB_WIN0H:
 					T1WriteLong(MMU.ARM9_REG, 0x1040, val);
-					subEngine->ParseReg_WINnH<0>();
-					subEngine->ParseReg_WINnH<1>();
 					return;
 					
 				case REG_DISPB_WIN0V:
@@ -5213,7 +5359,7 @@ void FASTCALL _MMU_ARM7_write08(u32 adr, u8 val)
 				if (NDS_ARM7.instruct_adr > 0x3FFF) return;
 #ifdef HAVE_JIT
 				// hack for firmware boot in JIT mode
-				if (CommonSettings.UseExtFirmware && CommonSettings.BootFromFirmware && extFirmwareObj->loaded() && val == 1)
+				if (CommonSettings.UseExtFirmware && CommonSettings.BootFromFirmware && extFirmwareObj->isLoaded() && val == 1)
 					CommonSettings.jit_max_block_size = saveBlockSizeJIT;
 #endif
 				break;

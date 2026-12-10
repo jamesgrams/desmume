@@ -6,12 +6,16 @@
 	<true/>
 	<key>CoreControl_EnableAutoFrameSkip</key>
 	<true/>
+	<key>CoreControl_FramesToSkipSetting</key>
+	<integer>0</integer>
 	<key>CoreControl_EnableCheats</key>
 	<true/>
 	<key>CoreControl_EnableSpeedLimit</key>
 	<true/>
 	<key>CoreControl_SpeedScalar</key>
 	<real>1</real>
+	<key>Debug_AppAppearanceMode</key>
+	<integer>0</integer>
 	<key>Debug_DisableMetal</key>
 	<false/>
 	<key>Debug_GDBStubEnableARM9</key>

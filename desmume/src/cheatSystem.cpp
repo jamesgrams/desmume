@@ -1,5 +1,5 @@
 /*
-	Copyright (C) 2009-2019 DeSmuME team
+	Copyright (C) 2009-2022 DeSmuME team
 
 	This file is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -22,6 +22,7 @@
 #include "mem.h"
 #include "MMU.h"
 #include "debug.h"
+#include "emufile.h"
 
 #ifndef _MSC_VER 
 #include <stdint.h>
@@ -121,7 +122,7 @@ static void CheatWrite(int size, int proc, u32 addr, u32 val)
 }
 
 
-void CHEATS::ARparser(CHEATS_LIST& list)
+void CHEATS::ARparser(CHEATS_LIST& theList)
 {
 	//primary organizational source (seems to be referenced by cheaters the most) - http://doc.kodewerx.org/hacking_nds.html
 	//secondary clarification and details (for programmers) - http://problemkaputt.de/gbatek.htm#dscartcheatactionreplayds
@@ -167,18 +168,18 @@ void CHEATS::ARparser(CHEATS_LIST& list)
 
 	CHEATLOG("-----------------------------------\n");
 
-	for (u32 i=0; i < list.num; i++)
+	for (u32 i = 0; i < theList.num; i++)
 	{
-		const u32 hi = list.code[i][0];
-		const u32 lo = list.code[i][1];
+		const u32 hi = theList.code[i][0];
+		const u32 lo = theList.code[i][1];
 
 		CHEATLOG("executing [%02d] %08X %08X (ofs=%08X)\n",i, hi,lo, st.offset);
 
 		//parse codes into types by kodewerx standards
-		u32 type = list.code[i][0] >> 28;
+		u32 type = theList.code[i][0] >> 28;
 		//these two are broken down into subtypes
 		if(type == 0x0C || type == 0x0D)
-			type = list.code[i][0] >> 24;
+			type = theList.code[i][0] >> 24;
 
 		//process current execution status:
 		u32 statusSkip = st.status & 1;
@@ -568,9 +569,9 @@ void CHEATS::ARparser(CHEATS_LIST& list)
 				if(y>0) i++; //skip over the current code
 				while(y>=4)
 				{
-					if(i==list.num) break; //if we erroneously went off the end, bail
-					u32 tmp = list.code[i][t];
-					if(t==1) i++;
+					if (i == theList.num) break; //if we erroneously went off the end, bail
+					u32 tmp = theList.code[i][t];
+					if (t == 1) i++;
 					t ^= 1;
 					CheatWrite(32,st.proc,addr,tmp);
 					addr += 4;
@@ -578,8 +579,8 @@ void CHEATS::ARparser(CHEATS_LIST& list)
 				}
 				while(y>0)
 				{
-					if(i==list.num) break; //if we erroneously went off the end, bail
-					u32 tmp = list.code[i][t]>>b;
+					if (i == theList.num) break; //if we erroneously went off the end, bail
+					u32 tmp = theList.code[i][t]>>b;
 					CheatWrite(8,st.proc,addr,tmp);
 					addr += 1;
 					y -= 1;
@@ -604,7 +605,7 @@ void CHEATS::ARparser(CHEATS_LIST& list)
 			operand = x; //mis-use of this variable to store dst
 			while(y>=4)
 			{
-				if(i==list.num) break; //if we erroneously went off the end, bail
+				if (i == theList.num) break; //if we erroneously went off the end, bail
 				u32 tmp = _MMU_read32(st.proc,MMU_AT_DEBUG,addr);
 				CheatWrite(32, st.proc,operand,tmp);
 				addr += 4;
@@ -613,7 +614,7 @@ void CHEATS::ARparser(CHEATS_LIST& list)
 			}
 			while(y>0)
 			{
-				if(i==list.num) break; //if we erroneously went off the end, bail
+				if (i == theList.num) break; //if we erroneously went off the end, bail
 				u8 tmp = _MMU_read08(st.proc,MMU_AT_DEBUG,addr);
 				CheatWrite(8,st.proc,operand,tmp);
 				addr += 1;
@@ -804,52 +805,49 @@ BOOL CHEATS::save()
 {
 	const char	*types[] = {"DS", "AR", "CB"};
 	std::string	cheatLineStr = "";
-	FILE		*flist = fopen((char *)filename, "w");
 
-	if (flist)
+	EMUFILE_FILE flist((char *)filename, "w");
+	if(flist.fail())
+		return FALSE;
+
+	flist.fprintf("; DeSmuME cheats file. VERSION %i.%03i\n", CHEAT_VERSION_MAJOR, CHEAT_VERSION_MINOR);
+	flist.fprintf("Name=%s\n", gameInfo.ROMname);
+	flist.fprintf("Serial=%s\n", gameInfo.ROMserial);
+	flist.fprintf("\n; cheats list\n");
+	for (size_t i = 0;  i < list.size(); i++)
 	{
-		fprintf(flist, "; DeSmuME cheats file. VERSION %i.%03i\n", CHEAT_VERSION_MAJOR, CHEAT_VERSION_MINOR);
-		fprintf(flist, "Name=%s\n", gameInfo.ROMname);
-		fprintf(flist, "Serial=%s\n", gameInfo.ROMserial);
-		fputs("\n; cheats list\n", flist);
-		for (size_t i = 0;  i < list.size(); i++)
+		if (list[i].num == 0) continue;
+			
+		char buf1[8] = {0};
+		sprintf(buf1, "%s %c ", types[list[i].type], list[i].enabled?'1':'0');
+		cheatLineStr = buf1;
+			
+		for (u32 t = 0; t < list[i].num; t++)
 		{
-			if (list[i].num == 0) continue;
-			
-			char buf1[8] = {0};
-			sprintf(buf1, "%s %c ", types[list[i].type], list[i].enabled?'1':'0');
-			cheatLineStr = buf1;
-			
-			for (int t = 0; t < list[i].num; t++)
+			char buf2[10] = { 0 };
+
+			u32 adr = list[i].code[t][0];
+			if (list[i].type == 0)
 			{
-				char buf2[10] = { 0 };
-
-				u32 adr = list[i].code[t][0];
-				if (list[i].type == 0)
-				{
-					//size of the cheat is written out as adr highest nybble
-					adr &= 0x0FFFFFFF;
-					adr |= (list[i].size << 28);
-				}
-				sprintf(buf2, "%08X", adr);
-				cheatLineStr += buf2;
-				
-				sprintf(buf2, "%08X", list[i].code[t][1]);
-				cheatLineStr += buf2;
-				if (t < (list[i].num - 1))
-					cheatLineStr += ",";
+				//size of the cheat is written out as adr highest nybble
+				adr &= 0x0FFFFFFF;
+				adr |= (list[i].size << 28);
 			}
-			
-			cheatLineStr += " ;";
-			cheatLineStr += trim(list[i].description);
-			fprintf(flist, "%s\n", cheatLineStr.c_str());
+			sprintf(buf2, "%08X", adr);
+			cheatLineStr += buf2;
+				
+			sprintf(buf2, "%08X", list[i].code[t][1]);
+			cheatLineStr += buf2;
+			if (t < (list[i].num - 1))
+				cheatLineStr += ",";
 		}
-		fputs("\n", flist);
-		fclose(flist);
-		return TRUE;
+			
+		cheatLineStr += " ;";
+		cheatLineStr += trim(list[i].description);
+		flist.fprintf("%s\n", cheatLineStr.c_str());
 	}
-
-	return FALSE;
+	flist.fprintf("\n");
+	return TRUE;
 }
 
 char *CHEATS::clearCode(char *s)
@@ -873,11 +871,9 @@ char *CHEATS::clearCode(char *s)
 
 BOOL CHEATS::load()
 {
-	FILE *flist = fopen((char *)filename, "r");
-	if (flist == NULL)
-	{
+	EMUFILE_FILE flist((char *)filename, "r");
+	if(flist.fail())
 		return FALSE;
-	}
 	
 	size_t readSize = (MAX_XX_CODE * 17) + sizeof(list[0].description) + 7;
 	if (readSize < CHEAT_FILE_MIN_FGETS_BUFFER)
@@ -886,11 +882,6 @@ BOOL CHEATS::load()
 	}
 	
 	char *buf = (char *)malloc(readSize);
-	if (buf == NULL)
-	{
-		fclose(flist);
-		return FALSE;
-	}
 	
 	readSize *= sizeof(*buf);
 	
@@ -901,12 +892,12 @@ BOOL CHEATS::load()
 	INFO("Load cheats: %s\n", filename);
 	clear();
 	last = 0; line = 0;
-	while (!feof(flist))
+	while (!flist.eof())
 	{
 		CHEATS_LIST		tmp_cht;
 		line++;				// only for debug
 		memset(buf, 0, readSize);
-		if (fgets(buf, readSize, flist) == NULL) {
+		if (flist.fgets(buf, readSize) == NULL) {
 			//INFO("Cheats: Failed to read from flist at line %i\n", line);
 			continue;
 		}
@@ -956,7 +947,7 @@ BOOL CHEATS::load()
 			INFO("Cheats: Too many values for internal cheat\n", line);
 			continue;
 		}
-		for (int i = 0; i < tmp_cht.num; i++)
+		for (u32 i = 0; i < tmp_cht.num; i++)
 		{
 			char tmp_buf[9] = {0};
 
@@ -980,7 +971,6 @@ BOOL CHEATS::load()
 	free(buf);
 	buf = NULL;
 
-	fclose(flist);
 	INFO("Added %i cheat codes\n", list.size());
 	
 	return TRUE;
@@ -1055,13 +1045,13 @@ void CHEATS::process(int targetType)
 #endif
 }
 
-void CHEATS::getXXcodeString(CHEATS_LIST list, char *res_buf)
+void CHEATS::getXXcodeString(CHEATS_LIST theList, char *res_buf)
 {
-	char	buf[50] = { 0 };
+	char buf[50] = { 0 };
 
-	for (int i=0; i < list.num; i++)
+	for (u32 i = 0; i < theList.num; i++)
 	{
-		sprintf(buf, "%08X %08X\n", list.code[i][0], list.code[i][1]);
+		sprintf(buf, "%08X %08X\n", theList.code[i][0], theList.code[i][1]);
 		strcat(res_buf, buf);
 	}
 }
@@ -1564,7 +1554,8 @@ bool CHEATSEXPORT::search()
 			
 		}
 		//printf("serial: %s, offset %08X\n", fat.serial, fat.addr);
-		if (memcmp(gameInfo.header.gameCode, &fat.serial[0], 4) == 0)
+		if (gameInfo.crcForCheatsDb == fat.CRC
+			&& !memcmp(gameInfo.header.gameCode, &fat.serial[0], 4))
 		{
 			dataSize = fat_tmp.addr?(fat_tmp.addr - fat.addr):0;
 			if (encrypted)
@@ -1574,9 +1565,9 @@ bool CHEATSEXPORT::search()
 			}
 			if (!dataSize) return false;
 			CRC = fat.CRC;
-			char buf[5] = {0};
-			memcpy(&buf, &fat.serial[0], 4);
-			printf("Cheats: found %s CRC %08X at 0x%08llX, size %i byte(s)\n", buf, fat.CRC, fat.addr, dataSize - encOffset);
+			char serialBuf[5] = {0};
+			memcpy(&serialBuf, &fat.serial[0], 4);
+			printf("Cheats: found %s CRC %08X at 0x%08llX, size %i byte(s)\n", serialBuf, fat.CRC, fat.addr, dataSize - encOffset);
 			return true;
 		}
 
@@ -1610,13 +1601,13 @@ bool CHEATSEXPORT::getCodes()
 	if (encrypted)
 		R4decrypt(data, dataSize, fat.addr >> 9);
 	
-	intptr_t ptrMask = (~0 << 2);
+	uintptr_t ptrMask = ~(uintptr_t)0 << 2;
 	u8 *gameTitlePtr = (u8 *)data + encOffset;
 	
 	memset(gametitle, 0, CHEAT_DB_GAME_TITLE_SIZE);
 	memcpy(gametitle, gameTitlePtr, strlen((const char *)gameTitlePtr));
 	
-	u32 *cmd = (u32 *)(((intptr_t)gameTitlePtr + strlen((const char *)gameTitlePtr) + 4) & ptrMask);
+	u32 *cmd = (u32 *)(((uintptr_t)gameTitlePtr + strlen((const char *)gameTitlePtr) + 4) & ptrMask);
 	numCheats = cmd[0] & 0x0FFFFFFF;
 	cmd += 9;
 	cheats = new CHEATS_LIST[numCheats];
@@ -1630,17 +1621,17 @@ bool CHEATSEXPORT::getCodes()
 		if ((*cmd & 0xF0000000) == 0x10000000)	// Folder
 		{
 			folderNum = (*cmd  & 0x00FFFFFF);
-			folderName = (u8*)((intptr_t)cmd + 4);
-			folderNote = (u8*)((intptr_t)folderName + strlen((char*)folderName) + 1);
+			folderName = (u8*)((uintptr_t)cmd + 4);
+			folderNote = (u8*)((uintptr_t)folderName + strlen((char*)folderName) + 1);
 			pos++;
-			cmd = (u32 *)(((intptr_t)folderName + strlen((char*)folderName) + 1 + strlen((char*)folderNote) + 1 + 3) & ptrMask);
+			cmd = (u32 *)(((uintptr_t)folderName + strlen((char*)folderName) + 1 + strlen((char*)folderNote) + 1 + 3) & ptrMask);
 		}
 
 		for (u32 i = 0; i < folderNum; i++)		// in folder
 		{
-			u8 *cheatName = (u8 *)((intptr_t)cmd + 4);
-			u8 *cheatNote = (u8 *)((intptr_t)cheatName + strlen((char*)cheatName) + 1);
-			u32 *cheatData = (u32 *)(((intptr_t)cheatNote + strlen((char*)cheatNote) + 1 + 3) & ptrMask);
+			u8 *cheatName = (u8 *)((uintptr_t)cmd + 4);
+			u8 *cheatNote = (u8 *)((uintptr_t)cheatName + strlen((char*)cheatName) + 1);
+			u32 *cheatData = (u32 *)(((uintptr_t)cheatNote + strlen((char*)cheatNote) + 1 + 3) & ptrMask);
 			u32 cheatDataLen = *cheatData++;
 			u32 numberCodes = cheatDataLen / 2;
 
@@ -1680,7 +1671,7 @@ bool CHEATSEXPORT::getCodes()
 			}
 
 			pos++;
-			cmd = (u32 *)((intptr_t)cmd + ((*cmd + 1)*4));
+			cmd = (u32 *)((uintptr_t)cmd + ((*cmd + 1)*4));
 		}
 		
 	};

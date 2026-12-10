@@ -1,4 +1,4 @@
-/*
+﻿/*
 	Copyright (C) 2006 Theo Berkau
 	Copyright (C) 2006-2019 DeSmuME team
 
@@ -1214,16 +1214,26 @@ void CheckMessages()
 
 	while( PeekMessage( &msg, 0, 0, 0, PM_NOREMOVE ) )
 	{
-		if( GetMessage( &msg, 0,  0, 0)>0 )
+		if (GetMessage(&msg, 0, 0, 0) > 0)
 		{
 			if (RamWatchHWnd && IsDialogMessage(RamWatchHWnd, &msg))
 			{
-				if(msg.message == WM_KEYDOWN) // send keydown messages to the dialog (for accelerators, and also needed for the Alt key to work)
+				if (msg.message == WM_KEYDOWN) // send keydown messages to the dialog (for accelerators, and also needed for the Alt key to work)
 					SendMessage(RamWatchHWnd, msg.message, msg.wParam, msg.lParam);
 				continue;
 			}
 			if (SoundView_GetHWnd() && IsDialogMessage(SoundView_GetHWnd(), &msg))
 				continue;
+
+			if (DisViewWnd[0] && msg.message == WM_MOUSEWHEEL && IsDialogMessage(DisViewWnd[0], &msg))
+			{
+				SendMessage(DisViewWnd[0], msg.message, msg.wParam, msg.lParam);
+			}
+
+			if (DisViewWnd[1] && msg.message == WM_MOUSEWHEEL && IsDialogMessage(DisViewWnd[1], &msg))
+			{
+				SendMessage(DisViewWnd[1], msg.message, msg.wParam, msg.lParam);
+			}
 
 			if(!TranslateAccelerator(hwnd,hAccel,&msg))
 			{
@@ -1284,6 +1294,8 @@ static void StepRunLoop_Core()
 
 static void StepRunLoop_Paused()
 {
+	input_acquire();
+
 	paused = TRUE;
 	Sleep(50);
 
@@ -1478,7 +1490,7 @@ bool NDS_Pause(bool showMsg)
 	while (!paused) {}
 	if (showMsg) INFO("Emulation paused\n");
 
-	SetWindowText(MainWindow->getHWnd(), "Paused");
+	SetWindowTextW(MainWindow->getHWnd(), L"Paused");
 	MainWindowToolbar->ChangeButtonBitmap(IDM_PAUSE, IDB_PLAY);
 	return true;
 }
@@ -1493,7 +1505,7 @@ void NDS_UnPause(bool showMsg)
 		SPU_Pause(0);
 		if (showMsg) INFO("Emulation unpaused\n");
 
-		SetWindowText(MainWindow->getHWnd(), (char*)EMU_DESMUME_NAME_AND_VERSION());
+		UpdateTitle();
 		MainWindowToolbar->ChangeButtonBitmap(IDM_PAUSE, IDB_PAUSE);
 	}
 }
@@ -1638,7 +1650,7 @@ bool DemandLua()
 	HMODULE mod = LoadLibrary("lua51.dll");
 	if(!mod)
 	{
-		MessageBox(NULL, "lua51.dll was not found. Please get it into your PATH or in the same directory as desmume.exe", "DeSmuME", MB_OK | MB_ICONERROR);
+		MessageBox(NULL, "lua51.dll was not found. Please get it into your PATH or in the same directory as desmume.exe", DESMUME_NAME, MB_OK | MB_ICONERROR);
 		return false;
 	}
 	FreeLibrary(mod);
@@ -1856,7 +1868,7 @@ static void RefreshMicSettings()
 	{
 		if(!LoadSamples(MicSampleName))
 		{
-			MessageBox(NULL, "Unable to read the mic sample", "DeSmuME", (MB_OK | MB_ICONEXCLAMATION));
+			MessageBox(NULL, "Unable to read the mic sample", DESMUME_NAME, (MB_OK | MB_ICONEXCLAMATION));
 		}
 		else
 		{
@@ -1966,9 +1978,9 @@ int _main()
 	CommonSettings.backupSave = GetPrivateProfileBool("General", "backupSave", false, IniName);
 
 	ColorCtrl_Register();
-	if (!RegWndClass("DeSmuME", WindowProcedure, CS_DBLCLKS, LoadIcon(hAppInst, MAKEINTRESOURCE(ICONDESMUME))))
+	if (!RegWndClass(L"DeSmuME", WindowProcedure, CS_DBLCLKS, LoadIcon(hAppInst, MAKEINTRESOURCE(ICONDESMUME))))
 	{
-		MessageBox(NULL, "Error registering windows class", "DeSmuME", MB_OK);
+		MessageBox(NULL, "Error registering windows class", DESMUME_NAME, MB_OK);
 		exit(-1);
 	}
 
@@ -2102,12 +2114,19 @@ int _main()
 	if(CommonSettings.single_core())
 		SetProcessAffinityMask(GetCurrentProcess(),1);
 
-	MainWindow = new WINCLASS("DeSmuME", hAppInst);
-	if (!MainWindow->create((char*)EMU_DESMUME_NAME_AND_VERSION(), WndX, WndY, video.width,video.height+video.screengap,
+	wchar_t boffo[256];
+	const char* emu_desmume_name_and_version = EMU_DESMUME_NAME_AND_VERSION();
+	size_t len = strlen(emu_desmume_name_and_version);
+	for(int i=0;i<len;i++)
+		boffo[i] = emu_desmume_name_and_version[i];
+	boffo[len] = 0;
+
+	MainWindow = new WINCLASS(L"DeSmuME", hAppInst);
+	if (!MainWindow->createW(boffo, WndX, WndY, video.width,video.height+video.screengap,
 		WS_CAPTION | WS_SYSMENU | WS_SIZEBOX | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 
 		NULL))
 	{
-		MessageBox(NULL, "Error creating main window", "DeSmuME", MB_OK);
+		MessageBox(NULL, "Error creating main window", DESMUME_NAME, MB_OK);
 		delete MainWindow;
 		exit(-1);
 	}
@@ -2129,7 +2148,7 @@ int _main()
 
 	if(MenuInit() == 0)
 	{
-		MessageBox(NULL, "Error creating main menu", "DeSmuME", MB_OK);
+		MessageBox(NULL, "Error creating main menu", DESMUME_NAME, MB_OK);
 		delete MainWindow;
 		exit(-1);
 	}
@@ -2456,6 +2475,22 @@ int _main()
 		CommonSettings.fwConfig.MACAddress[3] = hash >> 16;
 		CommonSettings.fwConfig.MACAddress[4] = (hash >> 8) & 0xFF;
 		CommonSettings.fwConfig.MACAddress[5] = hash & 0xFF;
+
+		//UPDATE 2021 - as of commit e27cc87bdf4c59983e872c0c03d79717e77a6400 desmume began randomizing the mac address.
+		//the FirmwareMACMode was removed and we incorporated an assumption that the mac address would be randomized...
+		//... unless the user specified it otherwise (which would be applied later) .. I think?
+		//a search of internet lore from around that time reveals most users expect desmume to have a stable mac address (FirmwareMACMode_Automatic)
+		//This is the DEFINED BEHAVIOR for desmume.
+		//Until FirmwareMACMode is re-added, we MUST have a standard/automatic/stable mac address.
+		//BEWARE: the way it was formerly implemented is NONSENSE: the wifi module would read that setting and then CHANGE it in the firmware.
+		//WHAT??? The aforementioned commit had the right idea to move this responsibility to the firmware, but we can't have the stable mac address going bye-bye.
+		//So: here's the standard stable mac address
+		CommonSettings.fwConfig.MACAddress[0] = 0x00;
+		CommonSettings.fwConfig.MACAddress[1] = 0x09;
+		CommonSettings.fwConfig.MACAddress[2] = 0xBF;
+		CommonSettings.fwConfig.MACAddress[3] = 0x12;
+		CommonSettings.fwConfig.MACAddress[4] = 0x34;
+		CommonSettings.fwConfig.MACAddress[5] = 0x56;
 	}
 	
 	// Read the firmware settings from the init file
@@ -2483,7 +2518,7 @@ int _main()
 			CommonSettings.fwConfig.nickname[char_index] = temp_str[char_index];
 		}
 
-		GetPrivateProfileString("Firmware","Message", "DeSmuME makes you happy!", temp_str, 27, IniName);
+		GetPrivateProfileString("Firmware","Message", defaultMessage, temp_str, 27, IniName);
 		CommonSettings.fwConfig.messageLength = strlen( temp_str);
 		for ( char_index = 0; char_index < CommonSettings.fwConfig.messageLength; char_index++) {
 			CommonSettings.fwConfig.message[char_index] = temp_str[char_index];
@@ -2579,7 +2614,7 @@ int _main()
 
 	ddraw.release();
 
-	UnregWndClass("DeSmuME");
+	UnregWndClass(L"DeSmuME");
 
 	return 0;
 }
@@ -2961,6 +2996,54 @@ void WavEnd()
 	NDS_UnPause();
 }
 
+void UpdateTitle()
+{
+	const wchar_t* currTitle = nullptr;
+	wchar_t boffo[256];
+	const char* emu_desmume_name_and_version = EMU_DESMUME_NAME_AND_VERSION();
+	size_t len = strlen(emu_desmume_name_and_version);
+	for(int i=0;i<len;i++)
+		boffo[i] = emu_desmume_name_and_version[i];
+	boffo[len] = 0;
+
+	if (gameInfo.hasRomBanner())
+	{
+		if (currTitle == nullptr) {
+			currTitle = boffo;
+		}
+
+		wchar_t newTitle[512];
+		wchar_t gameTitle[128];
+
+		wcscpy(newTitle, currTitle);
+
+		int newLength = wcslen(newTitle);
+
+		const RomBanner& banner = gameInfo.getRomBanner();
+		swprintf(gameTitle, L" | %s", (const wchar_t*)banner.titles[CommonSettings.fwConfig.language]);
+
+		int index = 0, gameLength = wcslen(gameTitle);
+		for (int i = 0; i < gameLength; i++)
+		{
+			if (gameTitle[i] == '\n')
+			{
+				gameTitle[i] = ' ';
+				index = i;
+			}
+		}
+
+		if (index != 0)
+		{
+			gameTitle[index] = '\0';
+			if (newLength + gameLength < 512) wcscat(newTitle + newLength, gameTitle); 
+		}
+
+		newTitle[511] = '\0'; // Stay safe
+
+		SetWindowTextW(MainWindow->getHWnd(), newTitle);
+	}
+}
+
 void UpdateToolWindows()
 {
 	Update_RAM_Search();	//Update_RAM_Watch() is also called; hotkey.cpp - HK_StateLoadSlot & State_Load also call these functions
@@ -3088,7 +3171,10 @@ static BOOL OpenCore(const char* filename)
 		memset(batteryPath, 0, MAX_PATH);
 		path.getpathnoext(path.BATTERY, batteryPath);
 		std::string batteryPathString = std::string(batteryPath) + ".dsv";
-		FILE *testFs = fopen(batteryPathString.c_str(), "rb+");
+		std::wstring batteryPathStringW = mbstowcs(batteryPathString);
+		FILE *testFs = _wfopen(batteryPathStringW.c_str(), L"rb");
+		if (testFs == NULL)
+			testFs = _wfopen(batteryPathStringW.c_str(), L"wb");
 		if (testFs == NULL)
 		{
 			msgbox->warn("\
@@ -3099,6 +3185,8 @@ Choose Config > Path Settings and ensure that the SaveRam directory exists and i
 		{
 			fclose(testFs);
 		}
+
+		UpdateTitle();		
 		
 		return TRUE;
 	}
@@ -3166,8 +3254,6 @@ LRESULT OpenFile()
 //		}
 //		return 0;
 //	}
-
-
 
 	return 0;
 }
@@ -4250,12 +4336,13 @@ DOKEYDOWN:
 
 	case WM_DROPFILES:
 		{
-			char filename[MAX_PATH] = "";
-			DragQueryFile((HDROP)wParam,0,filename,MAX_PATH);
+			wchar_t wfilename[MAX_PATH] = L"";
+			DragQueryFileW((HDROP)wParam,0,wfilename,MAX_PATH);
 			DragFinish((HDROP)wParam);
+			std::string fileDropped = wcstombs((std::wstring)wfilename);
+			const char* filename = fileDropped.c_str();
 			
 			//adelikat: dropping these in from FCEUX, I hope this is the best place for that
-			std::string fileDropped = filename;
 			//-------------------------------------------------------
 			//Check if Movie file
 			//-------------------------------------------------------
@@ -4323,7 +4410,7 @@ DOKEYDOWN:
 			//Else load it as a ROM
 			//-------------------------------------------------------
 
-			else if(OpenCoreSystemCP(filename))
+			else if(OpenCore(filename))
 			{
 				romloaded = TRUE;
 			}
@@ -4916,7 +5003,7 @@ DOKEYDOWN:
 			return 0;
 		case IDM_IOREG:
 			//ViewRegisters->open();
-			if (!RegWndClass("DeSmuME_IORegView", IORegView_Proc, CS_DBLCLKS, LoadIcon(hAppInst, MAKEINTRESOURCE(ICONDESMUME)), sizeof(CIORegView*)))
+			if (!RegWndClass(L"DeSmuME_IORegView", IORegView_Proc, CS_DBLCLKS, LoadIcon(hAppInst, MAKEINTRESOURCE(ICONDESMUME)), sizeof(CIORegView*)))
 				return 0;
 
 			OpenToolWindow(new CIORegView());
@@ -4924,7 +5011,7 @@ DOKEYDOWN:
 		case IDM_MEMORY:
 			//if(!MemView_IsOpened(ARMCPU_ARM9)) MemView_DlgOpen(HWND_DESKTOP, "ARM9 memory", ARMCPU_ARM9);
 			//if(!MemView_IsOpened(ARMCPU_ARM7)) MemView_DlgOpen(HWND_DESKTOP, "ARM7 memory", ARMCPU_ARM7);
-			if (!RegWndClass("MemView_ViewBox", MemView_ViewBoxProc, 0, sizeof(CMemView*)))
+			if (!RegWndClass(L"MemView_ViewBox", MemView_ViewBoxProc, 0, sizeof(CMemView*)))
 				return 0;
 
 			OpenToolWindow(new CMemView());
@@ -5655,7 +5742,7 @@ DOKEYDOWN:
 			}
 			return 0;
 	}
-	return DefWindowProc (hwnd, message, wParam, lParam);
+	return DefWindowProcW (hwnd, message, wParam, lParam);
 }
 
 void Change3DCoreWithFallbackAndSave(int newCore)

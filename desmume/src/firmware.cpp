@@ -1,5 +1,5 @@
 /*	
-	Copyright (C) 2009-2019 DeSmuME Team
+	Copyright (C) 2009-2022 DeSmuME Team
 
 	This file is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -22,6 +22,7 @@
 #include "path.h"
 #include "encrypt.h"
 #include "wifi.h"
+#include "version.h"
 
 #define DFC_ID_CODE	"DeSmuME Firmware User Settings"
 #define DFC_ID_SIZE	sizeof(DFC_ID_CODE)
@@ -31,8 +32,8 @@
 #define DFC_FILE_SIZE (SETTINGS_SIZE + DFC_ID_SIZE)
 
 static _KEY1	enc(&MMU.ARM7_BIOS[0x0030]);
-static const char *defaultNickname = "DeSmuME";
-static const char *defaultMessage = "DeSmuME makes you happy!";
+const char *defaultNickname = DESMUME_NAME;
+const char *defaultMessage = DESMUME_NAME " makes you happy!";
 
 u16 CFIRMWARE::_getBootCodeCRC16(const u8 *arm9Data, const u32 arm9Size, const u8 *arm7Data, const u32 arm7Size)
 {
@@ -530,7 +531,7 @@ std::string CFIRMWARE::GetUserSettingsFilePath(const char *firmwareFilePath)
 	return finalPath;
 }
 
-bool CFIRMWARE::loaded()
+bool CFIRMWARE::isLoaded()
 {
 	return this->_isLoaded;
 }
@@ -1318,9 +1319,12 @@ bool NDS_ReadFirmwareDataFromFile(const char *fileName, NDSFirmwareData *outFirm
 
 void fw_reset_com(fw_memory_chip *mc)
 {
-	if(mc->com == FW_CMD_PAGEWRITE)
+	if (mc->com == FW_CMD_PAGEWRITE)
 	{
-		if (mc->isFirmware && CommonSettings.UseExtFirmware && CommonSettings.UseExtFirmwareSettings && (extFirmwareObj != NULL))
+		if (mc->isFirmware &&
+		    CommonSettings.UseExtFirmware &&
+		    CommonSettings.UseExtFirmwareSettings &&
+		    (extFirmwareObj != NULL) && extFirmwareObj->isLoaded())
 		{
 			extFirmwareObj->saveSettings(CommonSettings.ExtFirmwareUserSettingsPath);
 		}

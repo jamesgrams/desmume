@@ -1,5 +1,5 @@
 /*
-	Copyright (C) 2013-2018 DeSmuME Team
+	Copyright (C) 2013-2022 DeSmuME Team
 
 	This file is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -34,6 +34,10 @@
 #import "cocoa_output.h"
 #import "cocoa_rom.h"
 #import "cocoa_slot2.h"
+
+#if HAVE_OSAVAILABLE && defined(MAC_OS_X_VERSION_10_14) && (MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_14)
+	#import <AVFoundation/AVFoundation.h>
+#endif
 
 @implementation EmuControllerDelegate
 
@@ -82,13 +86,16 @@
 
 @synthesize lastSetSpeedScalar;
 
+@synthesize isRunningDarkMode;
 @synthesize isWorking;
 @synthesize isRomLoading;
 @synthesize statusText;
 @synthesize isHardwareMicAvailable;
 @synthesize currentMicGainValue;
 @dynamic currentVolumeValue;
+@synthesize micStatusTooltip;
 @synthesize currentMicStatusIcon;
+@synthesize ndsMicLevelIndicator;
 @synthesize currentVolumeIcon;
 
 @synthesize isShowingSaveStateDialog;
@@ -111,11 +118,13 @@
 		return nil;
 	}
 	
-	spinlockFirmware = OS_SPINLOCK_INIT;
-	spinlockSpeaker = OS_SPINLOCK_INIT;
+	_unfairlockFirmware = apple_unfairlock_create();
+	_unfairlockSpeaker = apple_unfairlock_create();
 	
 	mainWindow = nil;
 	windowList = [[NSMutableArray alloc] initWithCapacity:32];
+	
+	isRunningDarkMode = [CocoaDSUtil determineDarkModeAppearance];
 	
 	_displayRotationPanelTitle = nil;
 	_displaySeparationPanelTitle = nil;
@@ -143,28 +152,36 @@
 	isSoundMuted = NO;
 	lastSetVolumeValue = MAX_VOLUME;
 	
-	iconExecute				= [[NSImage imageNamed:@"Icon_Execute_420x420"] retain];
-	iconPause				= [[NSImage imageNamed:@"Icon_Pause_420x420"] retain];
-	iconSpeedNormal			= [[NSImage imageNamed:@"Icon_Speed1x_420x420"] retain];
-	iconSpeedDouble			= [[NSImage imageNamed:@"Icon_Speed2x_420x420"] retain];
+	iconExecute           = [[NSImage imageNamed:@"Icon_Execute_420x420"] retain];
+	iconPause             = [[NSImage imageNamed:@"Icon_Pause_420x420"] retain];
+	iconSpeedNormal       = [[NSImage imageNamed:@"Icon_Speed1x_420x420"] retain];
+	iconSpeedDouble       = [[NSImage imageNamed:@"Icon_Speed2x_420x420"] retain];
 	
-	iconMicDisabled			= [[NSImage imageNamed:@"Icon_MicrophoneBlack_256x256"] retain];
-	iconMicIdle				= [[NSImage imageNamed:@"Icon_MicrophoneDarkGreen_256x256"] retain];
-	iconMicActive			= [[NSImage imageNamed:@"Icon_MicrophoneGreen_256x256"] retain];
-	iconMicInClip			= [[NSImage imageNamed:@"Icon_MicrophoneRed_256x256"] retain];
-	iconMicManualOverride	= [[NSImage imageNamed:@"Icon_MicrophoneGray_256x256"] retain];
+	iconMicDisabled       = [[NSImage imageNamed:@"Icon_MicrophoneBlack_256x256"] retain];
+	iconMicDisabledDM     = [[NSImage imageNamed:@"Icon_MicrophoneOff_DarkMode_256x256"] retain];
+	iconMicIdle           = [[NSImage imageNamed:@"Icon_MicrophoneDarkGreen_256x256"] retain];
+	iconMicIdleNoHardware = [[NSImage imageNamed:@"Icon_MicrophoneIdleNoHardware_256x256"] retain];
+	iconMicActive         = [[NSImage imageNamed:@"Icon_MicrophoneGreen_256x256"] retain];
+	iconMicInClip         = [[NSImage imageNamed:@"Icon_MicrophoneRed_256x256"] retain];
+	iconMicManualOverride = [[NSImage imageNamed:@"Icon_MicrophoneGray_256x256"] retain];
 	
-	iconVolumeFull			= [[NSImage imageNamed:@"Icon_VolumeFull_16x16"] retain];
-	iconVolumeTwoThird		= [[NSImage imageNamed:@"Icon_VolumeTwoThird_16x16"] retain];
-	iconVolumeOneThird		= [[NSImage imageNamed:@"Icon_VolumeOneThird_16x16"] retain];
-	iconVolumeMute			= [[NSImage imageNamed:@"Icon_VolumeMute_16x16"] retain];
+	iconVolumeFull        = [[NSImage imageNamed:@"Icon_VolumeFull_16x16"] retain];
+	iconVolumeTwoThird    = [[NSImage imageNamed:@"Icon_VolumeTwoThird_16x16"] retain];
+	iconVolumeOneThird    = [[NSImage imageNamed:@"Icon_VolumeOneThird_16x16"] retain];
+	iconVolumeMute        = [[NSImage imageNamed:@"Icon_VolumeMute_16x16"] retain];
+	
+	iconVolumeFullDM      = [[NSImage imageNamed:@"Icon_VolumeFull_DarkMode_16x16"] retain];
+	iconVolumeTwoThirdDM  = [[NSImage imageNamed:@"Icon_VolumeTwoThird_DarkMode_16x16"] retain];
+	iconVolumeOneThirdDM  = [[NSImage imageNamed:@"Icon_VolumeOneThird_DarkMode_16x16"] retain];
+	iconVolumeMuteDM      = [[NSImage imageNamed:@"Icon_VolumeMute_DarkMode_16x16"] retain];
 	
 	isWorking = NO;
 	isRomLoading = NO;
 	statusText = NSSTRING_STATUS_READY;
 	currentVolumeValue = MAX_VOLUME;
-	currentMicStatusIcon = [iconMicDisabled retain];
-	currentVolumeIcon = [iconVolumeFull retain];
+	micStatusTooltip = @"";
+	currentMicStatusIcon = (isRunningDarkMode) ? [iconMicDisabledDM retain] : [iconMicDisabled retain];
+	currentVolumeIcon = (isRunningDarkMode) ? [iconVolumeFullDM retain] : [iconVolumeFull retain];
 	
 	[[NSNotificationCenter defaultCenter] addObserver:self
 											 selector:@selector(loadRomDidFinish:)
@@ -174,6 +191,11 @@
 	[[NSNotificationCenter defaultCenter] addObserver:self
 											 selector:@selector(handleNDSError:)
 												 name:@"org.desmume.DeSmuME.handleNDSError"
+											   object:nil];
+	
+	[[NSNotificationCenter defaultCenter] addObserver:self
+											 selector:@selector(handleEmulatorExecutionState:)
+												 name:@"org.desmume.DeSmuME.handleEmulatorExecutionState"
 											   object:nil];
 	
 	return self;
@@ -189,7 +211,9 @@
 	[iconSpeedDouble release];
 	
 	[iconMicDisabled release];
+	[iconMicDisabledDM release];
 	[iconMicIdle release];
+	[iconMicIdleNoHardware release];
 	[iconMicActive release];
 	[iconMicInClip release];
 	[iconMicManualOverride release];
@@ -198,6 +222,11 @@
 	[iconVolumeTwoThird release];
 	[iconVolumeOneThird release];
 	[iconVolumeMute release];
+	
+	[iconVolumeFullDM release];
+	[iconVolumeTwoThirdDM release];
+	[iconVolumeOneThirdDM release];
+	[iconVolumeMuteDM release];
 	
 	[[self currentRom] release];
 	[self setCurrentRom:nil];
@@ -217,6 +246,9 @@
 	[self setMainWindow:nil];
 	[windowList release];
 	
+	apple_unfairlock_destroy(_unfairlockFirmware);
+	apple_unfairlock_destroy(_unfairlockSpeaker);
+	
 	[super dealloc];
 }
 
@@ -224,11 +256,11 @@
 
 - (void) setCdsFirmware:(CocoaDSFirmware *)theFirmware
 {
-	OSSpinLockLock(&spinlockFirmware);
+	apple_unfairlock_lock(_unfairlockFirmware);
 	
 	if (theFirmware == cdsFirmware)
 	{
-		OSSpinLockUnlock(&spinlockFirmware);
+		apple_unfairlock_unlock(_unfairlockFirmware);
 		return;
 	}
 	
@@ -245,25 +277,25 @@
 	[cdsFirmware release];
 	cdsFirmware = theFirmware;
 	
-	OSSpinLockUnlock(&spinlockFirmware);
+	apple_unfairlock_unlock(_unfairlockFirmware);
 }
 
 - (CocoaDSFirmware *) cdsFirmware
 {
-	OSSpinLockLock(&spinlockFirmware);
+	apple_unfairlock_lock(_unfairlockFirmware);
 	CocoaDSFirmware *theFirmware = cdsFirmware;
-	OSSpinLockUnlock(&spinlockFirmware);
+	apple_unfairlock_unlock(_unfairlockFirmware);
 	
 	return theFirmware;
 }
 
 - (void) setCdsSpeaker:(CocoaDSSpeaker *)theSpeaker
 {
-	OSSpinLockLock(&spinlockSpeaker);
+	apple_unfairlock_lock(_unfairlockSpeaker);
 	
 	if (theSpeaker == cdsSpeaker)
 	{
-		OSSpinLockUnlock(&spinlockSpeaker);
+		apple_unfairlock_unlock(_unfairlockSpeaker);
 		return;
 	}
 	
@@ -277,20 +309,21 @@
 	[cdsSpeaker release];
 	cdsSpeaker = theSpeaker;
 	
-	OSSpinLockUnlock(&spinlockSpeaker);
+	apple_unfairlock_unlock(_unfairlockSpeaker);
 }
 
 - (CocoaDSSpeaker *) cdsSpeaker
 {
-	OSSpinLockLock(&spinlockSpeaker);
+	apple_unfairlock_lock(_unfairlockSpeaker);
 	CocoaDSSpeaker *theSpeaker = cdsSpeaker;
-	OSSpinLockUnlock(&spinlockSpeaker);
+	apple_unfairlock_unlock(_unfairlockSpeaker);
 	
 	return theSpeaker;
 }
 
 - (void) setCurrentVolumeValue:(float)vol
 {
+	const BOOL currentDarkModeState = [self isRunningDarkMode];
 	currentVolumeValue = vol;
 	
 	// Update the icon.
@@ -298,23 +331,23 @@
 	NSImage *newImage = nil;
 	if (vol <= 0.0f)
 	{
-		newImage = iconVolumeMute;
+		newImage = (currentDarkModeState) ? iconVolumeMuteDM : iconVolumeMute;
 	}
 	else if (vol > 0.0f && vol <= VOLUME_THRESHOLD_LOW)
 	{
-		newImage = iconVolumeOneThird;
+		newImage = (currentDarkModeState) ? iconVolumeOneThirdDM : iconVolumeOneThird;
 		isSoundMuted = NO;
 		lastSetVolumeValue = vol;
 	}
 	else if (vol > VOLUME_THRESHOLD_LOW && vol <= VOLUME_THRESHOLD_HIGH)
 	{
-		newImage = iconVolumeTwoThird;
+		newImage = (currentDarkModeState) ? iconVolumeTwoThirdDM : iconVolumeTwoThird;
 		isSoundMuted = NO;
 		lastSetVolumeValue = vol;
 	}
 	else
 	{
-		newImage = iconVolumeFull;
+		newImage = (currentDarkModeState) ? iconVolumeFullDM : iconVolumeFull;
 		isSoundMuted = NO;
 		lastSetVolumeValue = vol;
 	}
@@ -356,6 +389,7 @@
 	}
 	
 	NSURL *selectedFile = nil;
+	NSInteger buttonClicked = 0;
 	
 	NSOpenPanel *panel = [NSOpenPanel openPanel];
 	[panel setCanChooseDirectories:NO];
@@ -365,16 +399,24 @@
 	[panel setTitle:NSSTRING_TITLE_OPEN_ROM_PANEL];
 	NSArray *fileTypes = [NSArray arrayWithObjects:@FILE_EXT_ROM_DS, @FILE_EXT_ROM_GBA, nil]; 
 	
-	// The NSOpenPanel method -(NSInt)runModalForDirectory:file:types:
-	// is deprecated in Mac OS X v10.6.
+	// While [NSOpenPanel setAllowedFileTypes:] and [NSOpenPanel runModal]
+	// are available in Leopard, the allowedFileTypes property is ignored on
+	// that version of macOS. To maintain compatibility with Leopard, we need
+	// to call the deprecated method [NSOpenPanel runModalForDirectory:file:types]
+	// instead.
 #if MAC_OS_X_VERSION_MAX_ALLOWED > MAC_OS_X_VERSION_10_5
-	[panel setAllowedFileTypes:fileTypes];
-	const NSInteger buttonClicked = [panel runModal];
-#else
-	const NSInteger buttonClicked = [panel runModalForDirectory:nil file:nil types:fileTypes];
+	if (IsOSXVersionSupported(10, 6, 0))
+	{
+		[panel setAllowedFileTypes:fileTypes];
+		buttonClicked = [panel runModal];
+	}
+	else
 #endif
+	{
+		SILENCE_DEPRECATION_MACOS_10_6( buttonClicked = [panel runModalForDirectory:nil file:nil types:fileTypes] );
+	}
 	
-	if (buttonClicked == NSFileHandlingPanelOKButton)
+	if (buttonClicked == GUI_RESPONSE_OK)
 	{
 		selectedFile = [[panel URLs] lastObject];
 		if(selectedFile == nil)
@@ -415,6 +457,7 @@
 - (IBAction) openEmuSaveState:(id)sender
 {
 	NSURL *selectedFile = nil;
+	NSInteger buttonClicked = 0;
 	
 	NSOpenPanel *panel = [NSOpenPanel openPanel];
 	[panel setCanChooseDirectories:NO];
@@ -424,16 +467,24 @@
 	[panel setTitle:NSSTRING_TITLE_OPEN_STATE_FILE_PANEL];
 	NSArray *fileTypes = [NSArray arrayWithObjects:@FILE_EXT_SAVE_STATE, nil];
 	
-	// The NSOpenPanel method -(NSInt)runModalForDirectory:file:types:
-	// is deprecated in Mac OS X v10.6.
+	// While [NSOpenPanel setAllowedFileTypes:] and [NSOpenPanel runModal]
+	// are available in Leopard, the allowedFileTypes property is ignored on
+	// that version of macOS. To maintain compatibility with Leopard, we need
+	// to call the deprecated method [NSOpenPanel runModalForDirectory:file:types]
+	// instead.
 #if MAC_OS_X_VERSION_MAX_ALLOWED > MAC_OS_X_VERSION_10_5
-	[panel setAllowedFileTypes:fileTypes];
-	const NSInteger buttonClicked = [panel runModal];
-#else
-	const NSInteger buttonClicked = [panel runModalForDirectory:nil file:nil types:fileTypes];
+	if (IsOSXVersionSupported(10, 6, 0))
+	{
+		[panel setAllowedFileTypes:fileTypes];
+		buttonClicked = [panel runModal];
+	}
+	else
 #endif
+	{
+		SILENCE_DEPRECATION_MACOS_10_6( buttonClicked = [panel runModalForDirectory:nil file:nil types:fileTypes] );
+	}
 	
-	if (buttonClicked == NSFileHandlingPanelOKButton)
+	if (buttonClicked == GUI_RESPONSE_OK)
 	{
 		selectedFile = [[panel URLs] lastObject];
 		if(selectedFile == nil)
@@ -502,17 +553,24 @@
 	[panel setCanCreateDirectories:YES];
 	[panel setTitle:NSSTRING_TITLE_SAVE_STATE_FILE_PANEL];
 	
-	// The NSSavePanel method -(void)setRequiredFileType:
-	// is deprecated in Mac OS X v10.6.
+	// While [NSSavePanel setAllowedFileTypes:] is available in Leopard, the
+	// allowedFileTypes property is ignored on that version of macOS. To maintain
+	// compatibility with Leopard, we need to call the deprecated method
+	// [NSSavePanel setRequiredFileType:] instead.
 #if MAC_OS_X_VERSION_MAX_ALLOWED > MAC_OS_X_VERSION_10_5
-	NSArray *fileTypes = [NSArray arrayWithObjects:@FILE_EXT_SAVE_STATE, nil];
-	[panel setAllowedFileTypes:fileTypes];
-#else
-	[panel setRequiredFileType:@FILE_EXT_SAVE_STATE];
+	if (IsOSXVersionSupported(10, 6, 0))
+	{
+		NSArray *fileTypes = [NSArray arrayWithObjects:@FILE_EXT_SAVE_STATE, nil];
+		[panel setAllowedFileTypes:fileTypes];
+	}
+	else
 #endif
+	{
+		SILENCE_DEPRECATION_MACOS_10_6( [panel setRequiredFileType:@FILE_EXT_SAVE_STATE] );
+	}
 	
 	const NSInteger buttonClicked = [panel runModal];
-	if(buttonClicked == NSOKButton)
+	if (buttonClicked == GUI_RESPONSE_OK)
 	{
 		NSURL *saveFileURL = [panel URL];
 		
@@ -577,6 +635,7 @@
 - (IBAction) openReplay:(id)sender
 {
 	NSURL *selectedFile = nil;
+	NSInteger buttonClicked = 0;
 	
 	NSOpenPanel *panel = [NSOpenPanel openPanel];
 	[panel setCanChooseDirectories:NO];
@@ -586,16 +645,24 @@
 	[panel setTitle:@"Load Replay"];
 	NSArray *fileTypes = [NSArray arrayWithObjects:@"dsm", nil];
 	
-	// The NSOpenPanel method -(NSInt)runModalForDirectory:file:types:
-	// is deprecated in Mac OS X v10.6.
+	// While [NSOpenPanel setAllowedFileTypes:] and [NSOpenPanel runModal]
+	// are available in Leopard, the allowedFileTypes property is ignored on
+	// that version of macOS. To maintain compatibility with Leopard, we need
+	// to call the deprecated method [NSOpenPanel runModalForDirectory:file:types]
+	// instead.
 #if MAC_OS_X_VERSION_MAX_ALLOWED > MAC_OS_X_VERSION_10_5
-	[panel setAllowedFileTypes:fileTypes];
-	const NSInteger buttonClicked = [panel runModal];
-#else
-	const NSInteger buttonClicked = [panel runModalForDirectory:nil file:nil types:fileTypes];
+	if (IsOSXVersionSupported(10, 6, 0))
+	{
+		[panel setAllowedFileTypes:fileTypes];
+		buttonClicked = [panel runModal];
+	}
+	else
 #endif
+	{
+		SILENCE_DEPRECATION_MACOS_10_6( buttonClicked = [panel runModalForDirectory:nil file:nil types:fileTypes] );
+	}
 	
-	if (buttonClicked == NSFileHandlingPanelOKButton)
+	if (buttonClicked == GUI_RESPONSE_OK)
 	{
 		selectedFile = [[panel URLs] lastObject];
 		if(selectedFile == nil)
@@ -616,17 +683,24 @@
 	[panel setCanCreateDirectories:YES];
 	[panel setTitle:@"Record Replay"];
 	
-	// The NSSavePanel method -(void)setRequiredFileType:
-	// is deprecated in Mac OS X v10.6.
+	// While [NSSavePanel setAllowedFileTypes:] is available in Leopard, the
+	// allowedFileTypes property is ignored on that version of macOS. To maintain
+	// compatibility with Leopard, we need to call the deprecated method
+	// [NSSavePanel setRequiredFileType:] instead.
 #if MAC_OS_X_VERSION_MAX_ALLOWED > MAC_OS_X_VERSION_10_5
-	NSArray *fileTypes = [NSArray arrayWithObjects:@"dsm", nil];
-	[panel setAllowedFileTypes:fileTypes];
-#else
-	[panel setRequiredFileType:@"dsm"];
+	if (IsOSXVersionSupported(10, 6, 0))
+	{
+		NSArray *fileTypes = [NSArray arrayWithObjects:@"dsm", nil];
+		[panel setAllowedFileTypes:fileTypes];
+	}
+	else
 #endif
+	{
+		SILENCE_DEPRECATION_MACOS_10_6( [panel setRequiredFileType:@"dsm"] );
+	}
 	
 	const NSInteger buttonClicked = [panel runModal];
-	if (buttonClicked == NSFileHandlingPanelOKButton)
+	if (buttonClicked == GUI_RESPONSE_OK)
 	{
 		NSURL *fileURL = [panel URL];
 		if(fileURL == nil)
@@ -638,9 +712,9 @@
 		CocoaDSCore *cdsCore = (CocoaDSCore *)[cdsCoreController content];
 		NSURL *sramURL = [CocoaDSFile fileURLFromRomURL:[[self currentRom] fileURL] toKind:@"ROM Save"];
 		
-		NSFileManager *fileManager = [[NSFileManager alloc] init];
-		const BOOL exists = [fileManager isReadableFileAtPath:[sramURL path]];
-		[fileManager release];
+		//NSFileManager *fileManager = [[NSFileManager alloc] init];
+		//const BOOL exists = [fileManager isReadableFileAtPath:[sramURL path]];
+		//[fileManager release];
 		
 		const BOOL isMovieStarted = [cdsCore startReplayRecording:fileURL sramURL:sramURL];
 		[self setStatusText:(isMovieStarted) ? @"Replay recording started." : @"Replay creation failed!"];
@@ -661,6 +735,7 @@
 - (IBAction) importRomSave:(id)sender
 {
 	NSURL *selectedFile = nil;
+	NSInteger buttonClicked = 0;
 	
 	NSOpenPanel *panel = [NSOpenPanel openPanel];
 	[panel setCanChooseDirectories:NO];
@@ -677,16 +752,24 @@
 	
 	[self pauseCore];
 	
-	// The NSOpenPanel method -(NSInt)runModalForDirectory:file:types:
-	// is deprecated in Mac OS X v10.6.
+	// While [NSOpenPanel setAllowedFileTypes:] and [NSOpenPanel runModal]
+	// are available in Leopard, the allowedFileTypes property is ignored on
+	// that version of macOS. To maintain compatibility with Leopard, we need
+	// to call the deprecated method [NSOpenPanel runModalForDirectory:file:types]
+	// instead.
 #if MAC_OS_X_VERSION_MAX_ALLOWED > MAC_OS_X_VERSION_10_5
-	[panel setAllowedFileTypes:fileTypes];
-	const NSInteger buttonClicked = [panel runModal];
-#else
-	const NSInteger buttonClicked = [panel runModalForDirectory:nil file:nil types:fileTypes];
+	if (IsOSXVersionSupported(10, 6, 0))
+	{
+		[panel setAllowedFileTypes:fileTypes];
+		buttonClicked = [panel runModal];
+	}
+	else
 #endif
+	{
+		SILENCE_DEPRECATION_MACOS_10_6( buttonClicked = [panel runModalForDirectory:nil file:nil types:fileTypes] );
+	}
 	
-	if (buttonClicked == NSFileHandlingPanelOKButton)
+	if (buttonClicked == GUI_RESPONSE_OK)
 	{
 		selectedFile = [[panel URLs] lastObject];
 		if(selectedFile == nil)
@@ -711,7 +794,7 @@
 	[self pauseCore];
 	
 	const NSInteger buttonClicked = [panel runModal];
-	if(buttonClicked == NSOKButton)
+	if (buttonClicked == GUI_RESPONSE_OK)
 	{
 		NSURL *romSaveURL = [CocoaDSFile fileURLFromRomURL:[[self currentRom] fileURL] toKind:@"ROM Save"];
 		if (romSaveURL != nil)
@@ -764,6 +847,12 @@
 	[inputManager dispatchCommandUsingIBAction:_cmd sender:sender];
 }
 
+- (IBAction) framesToSkipSetting:(id)sender
+{
+	CocoaDSCore *cdsCore = (CocoaDSCore *)[cdsCoreController content];
+	[cdsCore setFramesToSkipSetting:[CocoaDSUtil getIBActionSenderTag:sender]];
+}
+
 - (IBAction) toggleGPUState:(id)sender
 {
 	[inputManager dispatchCommandUsingIBAction:_cmd sender:sender];
@@ -787,6 +876,31 @@
 	
 	CocoaDSCore *cdsCore = (CocoaDSCore *)[cdsCoreController content];
 	[cdsCore changeRomSaveType:saveTypeID];
+}
+
+- (IBAction) changeHostMicrophonePermission:(id)sender
+{
+#if HAVE_OSAVAILABLE && defined(MAC_OS_X_VERSION_10_14) && (MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_14)
+	if (IsOSXVersionSupported(10, 14, 0))
+	{
+		if (@available(macOS 10.14, *))
+		{
+			[AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL isAuthorized) {
+				if (isAuthorized)
+				{
+					puts("DeSmuME: User has just granted access to the microphone.");
+				}
+				
+				[self updateHostMicrophonePermissionStatus];
+			}];
+		}
+	}
+	else
+#endif
+	{
+		puts("DeSmuME: User is not running macOS v10.14 Mojave or later -- microphone usage is automatically authorized.");
+		[self updateHostMicrophonePermissionStatus];
+	}
 }
 
 - (IBAction) toggleCheats:(id)sender
@@ -903,22 +1017,25 @@
 	[panel setAllowsMultipleSelection:NO];
 	[panel setTitle:@"Select R4 Directory"];
 	
-	// The NSOpenPanel/NSSavePanel method -(void)beginSheetForDirectory:file:types:modalForWindow:modalDelegate:didEndSelector:contextInfo
-	// is deprecated in Mac OS X v10.6.
 #if MAC_OS_X_VERSION_MIN_REQUIRED > MAC_OS_X_VERSION_10_5
-	[panel beginSheetModalForWindow:slot1ManagerWindow
-				  completionHandler:^(NSInteger result) {
-					  [self didEndChooseSlot1R4Directory:panel returnCode:result contextInfo:nil];
-				  } ];
-#else
-	[panel beginSheetForDirectory:nil
-							 file:nil
-							types:nil
-				   modalForWindow:slot1ManagerWindow
-					modalDelegate:self
-				   didEndSelector:@selector(didEndChooseSlot1R4Directory:returnCode:contextInfo:)
-					  contextInfo:nil];
+	if (IsOSXVersionSupported(10, 6, 0))
+	{
+		[panel beginSheetModalForWindow:slot1ManagerWindow
+					  completionHandler:^(NSInteger result) {
+						  [self didEndChooseSlot1R4Directory:panel returnCode:result contextInfo:nil];
+					  } ];
+	}
+	else
 #endif
+	{
+		SILENCE_DEPRECATION_MACOS_10_6( [panel beginSheetForDirectory:nil
+																 file:nil
+																types:nil
+													   modalForWindow:slot1ManagerWindow
+														modalDelegate:self
+													   didEndSelector:@selector(didEndChooseSlot1R4Directory:returnCode:contextInfo:)
+														  contextInfo:nil] );
+	}
 }
 
 - (IBAction) slot1Eject:(id)sender
@@ -1105,7 +1222,7 @@
 	NSWindow *sheet = [(NSControl *)sender window];
 	const NSInteger code = [(NSControl *)sender tag];
 	
-    [NSApp endSheet:sheet returnCode:code];
+	[CocoaDSUtil endSheet:sheet returnCode:code];
 }
 
 #pragma mark Class Methods
@@ -1632,11 +1749,25 @@
 		[self setIsUserInterfaceBlockingExecution:YES];
 		[self setIsShowingFileMigrationDialog:YES];
 		
-		[NSApp beginSheet:saveFileMigrationSheet
-		   modalForWindow:[[windowList objectAtIndex:0] window]
-            modalDelegate:self
-		   didEndSelector:@selector(didEndFileMigrationSheet:returnCode:contextInfo:)
-			  contextInfo:fileURL];
+		NSWindow *window = [[windowList objectAtIndex:0] window];
+		
+#if defined(MAC_OS_X_VERSION_10_9) && (MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_9)
+		if ([window respondsToSelector:@selector(beginSheet:completionHandler:)])
+		{
+			[window beginSheet:saveFileMigrationSheet
+			 completionHandler:^(NSModalResponse response) {
+				[self didEndFileMigrationSheet:nil returnCode:response contextInfo:fileURL];
+			} ];
+		}
+		else
+#endif
+		{
+			SILENCE_DEPRECATION_MACOS_10_10( [NSApp beginSheet:saveFileMigrationSheet
+												modalForWindow:window
+												 modalDelegate:self
+												didEndSelector:@selector(didEndFileMigrationSheet:returnCode:contextInfo:)
+												   contextInfo:fileURL] );
+		}
 	}
 	else
 	{
@@ -1679,11 +1810,41 @@
 		[self setIsUserInterfaceBlockingExecution:YES];
 		[self setIsShowingSaveStateDialog:YES];
 		
-		[NSApp beginSheet:saveStatePrecloseSheet
-		   modalForWindow:(NSWindow *)[[windowList objectAtIndex:0] window]
-            modalDelegate:self
-		   didEndSelector:endSheetSelector
-			  contextInfo:romURL];
+		NSWindow *window = [[windowList objectAtIndex:0] window];
+		
+#if defined(MAC_OS_X_VERSION_10_9) && (MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_9)
+		if ([window respondsToSelector:@selector(beginSheet:completionHandler:)])
+		{
+			[window beginSheet:saveStatePrecloseSheet
+			 completionHandler:^(NSModalResponse response) {
+				switch (reasonID)
+				{
+					case REASONFORCLOSE_NORMAL:
+						[self didEndSaveStateSheet:nil returnCode:response contextInfo:romURL];
+						break;
+						
+					case REASONFORCLOSE_OPEN:
+						[self didEndSaveStateSheetOpen:nil returnCode:response contextInfo:romURL];
+						break;
+						
+					case REASONFORCLOSE_TERMINATE:
+						[self didEndSaveStateSheetTerminate:nil returnCode:response contextInfo:romURL];
+						break;
+						
+					default:
+						break;
+				}
+			} ];
+		}
+		else
+#endif
+		{
+			SILENCE_DEPRECATION_MACOS_10_10( [NSApp beginSheet:saveStatePrecloseSheet
+												modalForWindow:window
+												 modalDelegate:self
+												didEndSelector:endSheetSelector
+												   contextInfo:romURL] );
+		}
 	}
 	else
 	{
@@ -1888,10 +2049,12 @@
 	CocoaDSCore *cdsCore = (CocoaDSCore *)[cdsCoreController content];
 	[self setCurrentSaveStateURL:nil];
 	
+	[self setIsWorking:YES];
 	isSaveStateEdited = NO;
 	for (DisplayWindowController *windowController in windowList)
 	{
 		[[windowController window] setDocumentEdited:isSaveStateEdited];
+		[[windowController window] displayIfNeeded];
 	}
 	
 	// Save the ROM's cheat list before unloading.
@@ -1910,13 +2073,6 @@
 	[cheatWindowBindings setValue:@"No ROM loaded." forKey:@"cheatDBDate"];
 	[cheatWindowBindings setValue:@"---" forKey:@"cheatDBItemCount"];
 	[cheatWindowBindings setValue:nil forKey:@"cheatList"];
-	
-	[self setIsWorking:YES];
-	
-	for (DisplayWindowController *windowController in windowList)
-	{
-		[[windowController window] displayIfNeeded];
-	}
 	
 	// Unload the ROM.
 	if (![cdsCore emuFlagUseExternalBios] || ![cdsCore emuFlagUseExternalFirmware])
@@ -1952,11 +2108,6 @@
 	Slot2WindowDelegate *slot2WindowDelegate = (Slot2WindowDelegate *)[slot2WindowController content];
 	[slot2WindowDelegate setAutoSelectedDeviceText:[[slot2WindowDelegate deviceManager] autoSelectedDeviceName]];
 	[[slot2WindowDelegate deviceManager] updateStatus];
-	
-	for (DisplayWindowController *windowController in windowList)
-	{
-		[[windowController window] displayIfNeeded];
-	}
 	
 	[cdsCore setSlot1StatusText:NSSTRING_STATUS_EMULATION_NOT_RUNNING];
 	[cdsCore updateCurrentSessionMACAddressString:NO];
@@ -2004,11 +2155,36 @@
 	newTextFieldRect.size.height = 16.0f * lineCount;
 	[ndsErrorStatusTextField setFrame:newTextFieldRect];
 	
-	[NSApp beginSheet:ndsErrorSheet
-	   modalForWindow:(NSWindow *)[[windowList objectAtIndex:0] window]
-		modalDelegate:self
-	   didEndSelector:@selector(didEndErrorSheet:returnCode:contextInfo:)
-		  contextInfo:nil];
+	NSWindow *window = [[windowList objectAtIndex:0] window];
+	
+#if defined(MAC_OS_X_VERSION_10_9) && (MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_9)
+	if ([window respondsToSelector:@selector(beginSheet:completionHandler:)])
+	{
+		[window beginSheet:ndsErrorSheet
+		 completionHandler:^(NSModalResponse response) {
+			[self didEndErrorSheet:nil returnCode:response contextInfo:nil];
+		} ];
+	}
+	else
+#endif
+	{
+		SILENCE_DEPRECATION_MACOS_10_10( [NSApp beginSheet:ndsErrorSheet
+											modalForWindow:window
+											 modalDelegate:self
+											didEndSelector:@selector(didEndErrorSheet:returnCode:contextInfo:)
+											   contextInfo:nil] );
+	}
+}
+
+- (void) handleEmulatorExecutionState:(NSNotification *)aNotification
+{
+	CocoaDSCore *cdsCore = [aNotification object];
+	NSDictionary *userInfo = [aNotification userInfo];
+	ExecutionBehavior execState = (ExecutionBehavior)[(NSNumber *)[userInfo valueForKey:@"ExecutionState"] integerValue];
+	NSString *frameStatusString = (NSString *)[userInfo valueForKey:@"FrameStatusString"];
+	
+	[cdsCore setEmulationPaused:(execState == ExecutionBehavior_Pause)];
+	[cdsCore setFrameStatus:frameStatusString];
 }
 
 - (void) addOutputToCore:(CocoaDSOutput *)theOutput
@@ -2055,31 +2231,35 @@
 {
 	CocoaDSCore *cdsCore = (CocoaDSCore *)[cdsCoreController content];
 	CocoaDSController *cdsController = [cdsCore cdsController];
-	NSImage *micIcon = iconMicDisabled;
+	NSImage *micIcon = ([self isRunningDarkMode]) ? iconMicDisabledDM : iconMicDisabled;
 	
-	if ([cdsController softwareMicState])
+	if (![cdsCore emulationPaused])
 	{
-		micIcon = iconMicManualOverride;
-	}
-	else
-	{
-		if ([cdsController isHardwareMicAvailable])
+		if ([cdsController softwareMicState])
 		{
-			if ([cdsController hardwareMicPause])
+			micIcon = iconMicManualOverride;
+		}
+		else
+		{
+			micIcon = iconMicIdleNoHardware;
+			
+			if (![cdsController hardwareMicMute])
 			{
-				micIcon = iconMicDisabled;
-			}
-			else if ([cdsController isHardwareMicInClip])
-			{
-				micIcon = iconMicInClip;
-			}
-			else if ([cdsController isHardwareMicIdle])
-			{
-				micIcon = iconMicIdle;
-			}
-			else
-			{
-				micIcon = iconMicActive;
+				if ([cdsController isHardwareMicAvailable])
+				{
+					if ([cdsController isHardwareMicInClip])
+					{
+						micIcon = iconMicInClip;
+					}
+					else if ([cdsController isHardwareMicIdle])
+					{
+						micIcon = iconMicIdle;
+					}
+					else
+					{
+						micIcon = iconMicActive;
+					}
+				}
 			}
 		}
 	}
@@ -2088,6 +2268,8 @@
 	{
 		[self performSelectorOnMainThread:@selector(setCurrentMicStatusIcon:) withObject:micIcon waitUntilDone:NO];
 	}
+	
+	[ndsMicLevelIndicator performSelectorOnMainThread:@selector(setNeedsDisplay) withObject:nil waitUntilDone:NO];
 }
 
 - (AudioSampleBlockGenerator *) selectedAudioFileGenerator
@@ -2111,7 +2293,7 @@
 	
 	switch (returnCode)
 	{
-		case NSOKButton:
+		case GUI_RESPONSE_OK:
 			[CocoaDSFile moveFileToCurrentDirectory:romSaveURL];
 			break;
 			
@@ -2133,7 +2315,7 @@
 	
 	switch (returnCode)
 	{
-		case NSCancelButton: // Cancel
+		case GUI_RESPONSE_CANCEL: // Cancel
 			[self restoreCoreState];
 			[self setIsUserInterfaceBlockingExecution:NO];
 			[self setIsShowingSaveStateDialog:NO];
@@ -2177,7 +2359,7 @@
 {
 	[self didEndSaveStateSheet:sheet returnCode:returnCode contextInfo:contextInfo];
 	
-	if (returnCode == NSCancelButton)
+	if (returnCode == GUI_RESPONSE_CANCEL)
 	{
 		[NSApp replyToApplicationShouldTerminate:NO];
 	}
@@ -2194,7 +2376,7 @@
 {
 	[sheet orderOut:self];
 	
-	if (returnCode == NSCancelButton)
+	if (returnCode == GUI_RESPONSE_CANCEL)
 	{
 		return;
 	}
@@ -2222,7 +2404,7 @@
 			[self reset:self];
 			break;
 			
-		case NSCancelButton: // Stop
+		case GUI_RESPONSE_CANCEL: // Stop
 		default:
 			break;
 	}
@@ -2312,8 +2494,8 @@
 	
 	CocoaDSCore *cdsCore = (CocoaDSCore *)[cdsCoreController content];
 	[cdsCore updateCurrentSessionMACAddressString:NO];
-	[screenshotCaptureToolDelegate setSharedData:[[cdsCore cdsGPU] sharedData]];
-	[avCaptureToolDelegate setSharedData:[[cdsCore cdsGPU] sharedData]];
+	[screenshotCaptureToolDelegate setFetchObject:[[cdsCore cdsGPU] fetchObject]];
+	[avCaptureToolDelegate setFetchObject:[[cdsCore cdsGPU] fetchObject]];
 	[self fillOpenGLMSAAMenu];
 }
 
@@ -2346,6 +2528,60 @@
 	}
 	
 	[openglMSAAPopUpButton selectItemAtIndex:0];
+}
+
+- (NSInteger) updateHostMicrophonePermissionStatus
+{
+	CocoaDSCore *cdsCore = (CocoaDSCore *)[cdsCoreController content];
+	CocoaDSController *cdsController = [cdsCore cdsController];
+	
+	NSInteger authStatus = 0;
+	
+#if HAVE_OSAVAILABLE && defined(MAC_OS_X_VERSION_10_14) && (MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_14)
+	if (IsOSXVersionSupported(10, 14, 0))
+	{
+		if (@available(macOS 10.14, *))
+		{
+			BOOL authFlag = NO;
+			authStatus = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+			
+			switch (authStatus)
+			{
+				case AVAuthorizationStatusNotDetermined:
+					[self setMicStatusTooltip:@"Hardware microphone usage has yet to be authorized. If you need access, click \"OK\" when DeSmuME requests permission from the system."];
+					break;
+					
+				case AVAuthorizationStatusRestricted:
+					[self setMicStatusTooltip:@"Hardware microphone usage has been restricted. Please see your system administrator."];
+					break;
+					
+				case AVAuthorizationStatusDenied:
+					[self setMicStatusTooltip:@"Hardware microphone usage has been denied. If you need access, change your microphone privacy settings for DeSmuME in System Preferences."];
+					break;
+						
+				case AVAuthorizationStatusAuthorized:
+					[self setMicStatusTooltip:@""];
+					authFlag = YES;
+					break;
+					
+				default:
+					[self setMicStatusTooltip:@"Hardware microphone usage is currently unknown. If you need access, change your microphone privacy settings for DeSmuME in System Preferences."];
+					break;
+			}
+			
+			[cdsController setHardwareMicAuthorization:authFlag];
+		}
+	}
+	else
+#endif
+	{
+		authStatus = 3; // AVAuthorizationStatusAuthorized
+		[self setMicStatusTooltip:@""];
+		[cdsController setHardwareMicAuthorization:YES];
+	}
+	
+	[self updateMicStatusIcon];
+	return authStatus;
 }
 
 - (void) readUserDefaults
@@ -2399,7 +2635,7 @@
 	[[cdsCore cdsGPU] setOpenGLEmulateNDSDepthCalculation:[[NSUserDefaults standardUserDefaults] boolForKey:@"Render3D_OpenGL_EmulateNDSDepthCalculation"]];
 	[[cdsCore cdsGPU] setOpenGLEmulateDepthLEqualPolygonFacing:[[NSUserDefaults standardUserDefaults] boolForKey:@"Render3D_OpenGL_EmulateDepthLEqualPolygonFacing"]];
 	
-	[[[cdsCore cdsGPU] sharedData] fetchSynchronousAtIndex:0];
+	((MacGPUFetchObjectAsync *)[[cdsCore cdsGPU] fetchObject])->FetchSynchronousAtIndex(0);
 	
 	// Set the stylus options per user preferences.
 	[[cdsCore cdsController] setStylusPressure:[[NSUserDefaults standardUserDefaults] integerForKey:@"Emulation_StylusPressure"]];
@@ -2635,6 +2871,18 @@
 	}
 }
 
+- (void) handleAppearanceChange
+{
+	const BOOL newDarkModeState = [CocoaDSUtil determineDarkModeAppearance];
+	
+	if (newDarkModeState != [self isRunningDarkMode])
+	{
+		[self setIsRunningDarkMode:newDarkModeState];
+		[self setCurrentVolumeValue:[self currentVolumeValue]];
+		[self updateMicStatusIcon];
+	}
+}
+
 #pragma mark NSUserInterfaceValidations Protocol
 
 - (BOOL)validateUserInterfaceItem:(id <NSValidatedUserInterfaceItem>)theItem
@@ -2792,11 +3040,11 @@
 		{
 			if ([CocoaDSFile saveStateExistsForSlot:[[self currentRom] fileURL] slotNumber:[theItem tag] + 1])
 			{
-				[(NSMenuItem*)theItem setState:NSOnState];
+				[(NSMenuItem*)theItem setState:GUI_STATE_ON];
 			}
 			else
 			{
-				[(NSMenuItem*)theItem setState:NSOffState];
+				[(NSMenuItem*)theItem setState:GUI_STATE_OFF];
 			}
 		}
 	}
@@ -2833,16 +3081,16 @@
 					speedScalar == (NSInteger)(SPEED_SCALAR_NORMAL * 100.0) ||
 					speedScalar == (NSInteger)(SPEED_SCALAR_DOUBLE * 100.0))
 				{
-					[(NSMenuItem*)theItem setState:NSOffState];
+					[(NSMenuItem*)theItem setState:GUI_STATE_OFF];
 				}
 				else
 				{
-					[(NSMenuItem*)theItem setState:NSOnState];
+					[(NSMenuItem*)theItem setState:GUI_STATE_ON];
 				}
 			}
 			else
 			{
-				[(NSMenuItem*)theItem setState:(speedScalar == [theItem tag]) ? NSOnState : NSOffState];
+				[(NSMenuItem*)theItem setState:(speedScalar == [theItem tag]) ? GUI_STATE_ON : GUI_STATE_OFF];
 			}
 		}
 		else if ([(id)theItem isMemberOfClass:[NSToolbarItem class]])
@@ -2880,6 +3128,13 @@
 			enable = NO;
 		}
 	}
+	else if (theAction == @selector(framesToSkipSetting:))
+	{
+		if ([(id)theItem isMemberOfClass:[NSMenuItem class]])
+		{
+			[(NSMenuItem*)theItem setState:([cdsCore framesToSkipSetting] == [theItem tag]) ? GUI_STATE_ON : GUI_STATE_OFF];
+		}
+	}
 	else if (theAction == @selector(toggleCheats:))
 	{
 		if ([(id)theItem isMemberOfClass:[NSMenuItem class]])
@@ -2891,7 +3146,7 @@
 	{
 		if ([(id)theItem isMemberOfClass:[NSMenuItem class]])
 		{
-			[(NSMenuItem*)theItem setState:([self selectedRomSaveTypeID] == [theItem tag]) ? NSOnState : NSOffState];
+			[(NSMenuItem*)theItem setState:([self selectedRomSaveTypeID] == [theItem tag]) ? GUI_STATE_ON : GUI_STATE_OFF];
 		}
 	}
 	else if (theAction == @selector(openEmuSaveState:) ||
@@ -2917,7 +3172,7 @@
 	{
 		if ([(id)theItem isMemberOfClass:[NSMenuItem class]])
 		{
-			[(NSMenuItem*)theItem setState:([cdsCore.cdsGPU gpuStateByBit:[theItem tag]]) ? NSOnState : NSOffState];
+			[(NSMenuItem*)theItem setState:([[cdsCore cdsGPU] gpuStateByBit:[theItem tag]]) ? GUI_STATE_ON : GUI_STATE_OFF];
 		}
 	}
 	
@@ -2934,8 +3189,9 @@
 - (void) doMicHardwareStateChangedFromController:(CocoaDSController *)cdsController
 									   isEnabled:(BOOL)isHardwareEnabled
 										isLocked:(BOOL)isHardwareLocked
+									isAuthorized:(BOOL)isAuthorized
 {
-	const BOOL hwMicAvailable = (isHardwareEnabled && !isHardwareLocked);
+	const BOOL hwMicAvailable = (isHardwareEnabled && !isHardwareLocked && isAuthorized);
 	[self setIsHardwareMicAvailable:hwMicAvailable];
 	[self updateMicStatusIcon];
 }

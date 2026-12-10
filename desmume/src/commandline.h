@@ -49,6 +49,7 @@ public:
 	int texture_upscale;
 	int gpu_resolution_multiplier;
 	int language;
+	float scale;
 	std::string nds_file;
 	std::string play_movie_file;
 	std::string record_movie_file;
@@ -65,8 +66,8 @@ public:
 	int disable_sound;
 	int disable_limiter;
 	int windowed_fullscreen;
-	std::string save_dir;
-	std::string screenshot_dir;
+	int frameskip;
+	int horizontal;
 
 	bool parse(int argc,char **argv);
 
@@ -95,8 +96,6 @@ private:
 	char* _gbaslot_rom;
 	char* _bios_arm9, *_bios_arm7;
 	char* _fw_path;
-	char* _save_dir;
-	char* _screenshot_dir;
 	int _fw_boot;
 	int _load_to_memory;
 	int _bios_swi;

@@ -66,8 +66,7 @@ public:
 	std::string path;
 	std::string RomName;
 	std::string RomDirectory;
-	bool customSaveDir;
-	bool customScreenshotDir;
+	std::string launchSaveDir, launchScreenshotDir;
 
 	#define MAX_FORMAT		20
 	#define SECTION			"PathSettings"
